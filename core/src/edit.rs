@@ -20,6 +20,7 @@ pub fn describe(a: &Action, pages: &[Page]) -> String {
         Action::Page { page } => format!("Go to page {}", pages.get(*page).map(|p| p.name.as_str()).unwrap_or("?")),
         Action::NextPage => "Next page".into(),
         Action::PrevPage => "Previous page".into(),
+        Action::Plugin { uuid, .. } => format!("Plugin {uuid}"),
     }
 }
 
@@ -143,13 +144,11 @@ mod tests {
     }
 
     fn three_pages() -> Profile {
-        let mut p = Profile::default();
-        p.pages = vec![
+        Profile { pages: vec![
             Page { name: "A".into(), keys: vec![key(0, "to-c", Action::Page { page: 2 }), key(1, "to-b", Action::Page { page: 1 })] },
             Page { name: "B".into(), keys: vec![key(0, "to-a", Action::Page { page: 0 })] },
             Page { name: "C".into(), keys: vec![] },
-        ];
-        p
+        ], ..Profile::default() }
     }
 
     #[test]

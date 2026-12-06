@@ -5,6 +5,7 @@ pub mod edit;
 pub mod hardware;
 pub mod hotkey;
 pub mod host;
+pub mod plugins;
 pub mod profile;
 pub mod render;
 pub mod server;

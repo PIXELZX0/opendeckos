@@ -71,7 +71,7 @@ function side() {
   <label>색상</label><input id="f_color" type="color" value="${hex(k.color)}">
   <label>아이콘 이미지 경로 (선택)</label><input id="f_icon" value="${k.icon || ""}">
   <label>동작</label>
-  <select id="f_type">${[["none","없음"],["open_url","URL 열기"],["hotkey","단축키"],["run","명령 실행"],["page","페이지 이동"],["next_page","다음 페이지"],["prev_page","이전 페이지"]]
+  <select id="f_type">${[["none","없음"],["open_url","URL 열기"],["hotkey","단축키"],["run","명령 실행"],["page","페이지 이동"],["next_page","다음 페이지"],["prev_page","이전 페이지"]].concat(a.type === "plugin" ? [["plugin","플러그인: " + a.uuid]] : [])
     .map(([v, t]) => `<option value="${v}" ${a.type === v ? "selected" : ""}>${t}</option>`).join("")}</select>
   <div id="f_extra"></div>
   <div class="bar"><button id="apply" class="save">적용</button>${exists ? '<button id="del">삭제</button>' : ""}</div>`;
@@ -86,7 +86,7 @@ function side() {
   $("apply").onclick = () => {
     const t = $("f_type").value, v = $("f_v")?.value ?? "";
     const action = t === "open_url" ? { type: t, url: v } : t === "hotkey" ? { type: t, keys: v }
-      : t === "run" ? { type: t, command: v } : t === "page" ? { type: t, page: +v } : { type: t === "next_page" || t === "prev_page" ? t : "none" };
+      : t === "run" ? { type: t, command: v } : t === "page" ? { type: t, page: +v } : t === "plugin" ? a : { type: t === "next_page" || t === "prev_page" ? t : "none" };
     const nk = { index: sel, label: $("f_label").value, color: rgb($("f_color").value), icon: $("f_icon").value || null, action };
     const keys = profile.pages[page].keys.filter(x => x.index !== sel); keys.push(nk);
     profile.pages[page].keys = keys; draw();
@@ -96,6 +96,12 @@ function side() {
 
 $("addPage").onclick = () => { profile.pages.push({ name: "Page " + (profile.pages.length + 1), keys: [] }); page = profile.pages.length - 1; sel = null; draw(); };
 $("save").onclick = async () => {
+  // Plugin settings may have been changed by the plugin since load: keep the live ones for untouched plugin keys.
+  const live = await (await fetch("/api/profile?token=" + encodeURIComponent(token))).json();
+  profile.pages.forEach((pg, pi) => pg.keys.forEach(k => {
+    const l = live.pages[pi]?.keys.find(x => x.index === k.index);
+    if (k.action.type === "plugin" && l?.action.type === "plugin" && l.action.uuid === k.action.uuid) k.action.settings = l.action.settings;
+  }));
   const r = await fetch("/api/profile?token=" + encodeURIComponent(token), { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(profile) });
   say(r.ok ? "저장됨 · 덱에 즉시 반영" : await r.text(), !r.ok);
 };

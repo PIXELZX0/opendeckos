@@ -46,7 +46,8 @@
 - ⬜ 프로필 가져오기/내보내기, 아이콘 팩
 
 ## Phase 5 — 생태계
-- ⬜ 플러그인 API (OBS, 스마트홈, 미디어 컨트롤 등)
+- 🟡 Elgato Stream Deck SDK 플러그인 호환 (Node/네이티브, Property Inspector는 브라우저). 공식 SDK 테스트 플러그인으로 검증, 실제 마켓 플러그인은 미검증
+- ⬜ 다이얼/터치 동작, 멀티 액션, 플러그인 리소스, 설정 화면 앱 내장(webview)
 - ⬜ 서명·공증된 설치 파일 (macOS notarization, Windows 서명), 자동 업데이트
 - ⬜ 문서 사이트, 기기 호환성 표
 

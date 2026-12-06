@@ -8,5 +8,11 @@ license = "MIT"
 opendeck-core = { path = "../core" }
 gpui = "0.2.2"
 open = "5"
+serde_json = "1"
 unicode-segmentation = "1"
 tokio = { version = "1", features = ["rt-multi-thread"] }
+
+# Compile Metal shaders at runtime: recent Xcode no longer ships the Metal toolchain by default,
+# so build-time shader compilation fails unless `xcodebuild -downloadComponent MetalToolchain` was run.
+[target.'cfg(target_os = "macos")'.dependencies]
+gpui = { version = "0.2.2", features = ["runtime_shaders"] }

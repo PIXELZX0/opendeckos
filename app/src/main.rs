@@ -4,7 +4,7 @@ mod editor;
 mod text_input;
 
 use gpui::{prelude::*, *};
-use opendeck_core::{hardware, server, Host, Profile};
+use opendeck_core::{hardware, plugins, server, Host, Profile};
 use std::{path::PathBuf, sync::Arc};
 
 fn main() {
@@ -37,16 +37,21 @@ fn main() {
         ),
         None => "Remote server unavailable".into(),
     };
+    let web = bound.map(|a| format!("http://127.0.0.1:{}", a.port()));
+    if let Err(e) = rt.block_on(plugins::start(host.clone(), dir.clone())) {
+        eprintln!("Stream Deck plugins unavailable: {e:#}");
+    }
+    let plugins_dir = plugins::plugins_dir(&dir);
     let h = host.clone();
     std::thread::spawn(move || hardware::run(h));
 
     Application::new().run(move |cx: &mut App| {
         text_input::bind_keys(cx);
-        let bounds = Bounds::centered(None, size(px(1180.), px(740.)), cx);
-        let (host, remote) = (host.clone(), remote.clone());
+        let bounds = Bounds::centered(None, size(px(1280.), px(820.)), cx);
+        let (host, remote, web, plugins_dir) = (host.clone(), remote.clone(), web.clone(), plugins_dir.clone());
         cx.open_window(
             WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() },
-            move |_, cx| cx.new(|cx| editor::Editor::new(host, remote, cx)),
+            move |_, cx| cx.new(|cx| editor::Editor::new(host, remote, web, plugins_dir, cx)),
         )
         .expect("window");
         cx.on_window_closed(|cx| {

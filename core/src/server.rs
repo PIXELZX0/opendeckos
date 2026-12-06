@@ -18,6 +18,8 @@ pub fn router(host: Arc<Host>) -> Router {
         .route("/", get(|| async { Html(INDEX) }))
         .route("/editor", get(|| async { Html(EDITOR) }))
         .route("/api/profile", get(get_profile).put(put_profile))
+        .route("/pi", get(inspector))
+        .route("/plugin-files/{plugin}/{*path}", get(plugin_file))
         .route("/ws", get(ws))
         .with_state(host)
 }
@@ -53,6 +55,96 @@ async fn put_profile(
     }
 }
 
+/// Property inspector (a plugin's settings page) for the key at `context`, hosted like the Stream Deck app does:
+/// load the plugin's HTML, then call its `connectElgatoStreamDeckSocket`. Local-only: it can change settings.
+async fn inspector(
+    State(host): State<Arc<Host>>,
+    Query(q): Query<HashMap<String, String>>,
+    ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>,
+    headers: axum::http::HeaderMap,
+) -> impl IntoResponse {
+    if !authed(&host, &q) || !peer.ip().is_loopback() || !local_host_header(&headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let ctx = q.get("context").cloned().unwrap_or_default();
+    let Some(info) = crate::plugins::action_info(&host, &ctx) else { return (StatusCode::NOT_FOUND, "no plugin action on that key").into_response() };
+    let cat = host.catalog();
+    let Some((plugin, action)) = cat.action(info["action"].as_str().unwrap_or("")) else {
+        return (StatusCode::NOT_FOUND, "plugin not installed").into_response();
+    };
+    let (Some(pi), Some(port)) = (action.pi.clone(), host.plugin_port.get()) else {
+        return Html("<body style='background:#2d2d2d;color:#ccc;font:14px system-ui;padding:16px'>This action has no settings.</body>".to_string()).into_response();
+    };
+    let src = format!("/plugin-files/{}/{}", enc(&plugin.uuid), pi.split('/').map(enc).collect::<Vec<_>>().join("/"));
+    let app_info = crate::plugins::info_json(&host, &plugin.uuid, &plugin.version).to_string();
+    // JSON strings are valid JS literals; escape "</" so they cannot close the <script>.
+    let js = |v: &str| serde_json::to_string(v).unwrap().replace("</", "<\\/");
+    let page = format!(
+        r#"<!doctype html><html><head><meta charset="utf-8"><title>{title}</title>
+<style>html,body{{margin:0;height:100%;background:#2d2d2d}}iframe{{border:0;width:100%;height:100%;display:block}}</style></head>
+<body><iframe id="pi" src={src}></iframe><script>
+const f = document.getElementById("pi");
+f.onload = () => f.contentWindow.connectElgatoStreamDeckSocket({port}, {ctx}, "registerPropertyInspector", {info}, {action});
+</script></body></html>"#,
+        title = html_escape(&action.name),
+        src = js(&src),
+        ctx = js(&ctx),
+        info = js(&app_info),
+        action = js(&info.to_string()),
+    );
+    Html(page).into_response()
+}
+
+/// DNS-rebinding guard: a page on another site resolving to 127.0.0.1 still sends its own Host name.
+fn local_host_header(h: &axum::http::HeaderMap) -> bool {
+    let v = h.get(axum::http::header::HOST).and_then(|v| v.to_str().ok()).unwrap_or("");
+    let host = v.rsplit_once(':').map_or(v, |(h, _)| h);
+    ["127.0.0.1", "localhost", "[::1]"].contains(&host)
+}
+
+fn enc(s: &str) -> String {
+    percent_encoding::utf8_percent_encode(s, percent_encoding::NON_ALPHANUMERIC).to_string()
+}
+
+fn html_escape(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
+/// Static files of an installed plugin (property inspector HTML, scripts, images). Local-only.
+async fn plugin_file(
+    State(host): State<Arc<Host>>,
+    axum::extract::Path((plugin, path)): axum::extract::Path<(String, String)>,
+    ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>,
+    headers: axum::http::HeaderMap,
+) -> impl IntoResponse {
+    if !peer.ip().is_loopback() || !local_host_header(&headers) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let Some(dir) = host.catalog().plugin(&plugin).map(|p| p.dir.clone()) else { return StatusCode::NOT_FOUND.into_response() };
+    // Canonicalize both sides so `..` or symlinks cannot escape the plugin folder.
+    let (Ok(root), Ok(file)) = (dir.canonicalize(), dir.join(&path).canonicalize()) else { return StatusCode::NOT_FOUND.into_response() };
+    if !file.starts_with(&root) || !file.is_file() {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let mime = match file.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase().as_str() {
+        "html" | "htm" => "text/html; charset=utf-8",
+        "js" | "mjs" => "text/javascript; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "json" => "application/json",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "woff" => "font/woff",
+        "woff2" => "font/woff2",
+        _ => "application/octet-stream",
+    };
+    match std::fs::read(&file) {
+        Ok(b) => ([(axum::http::header::CONTENT_TYPE, mime)], b).into_response(),
+        Err(_) => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
 async fn ws(State(host): State<Arc<Host>>, Query(q): Query<HashMap<String, String>>, up: WebSocketUpgrade) -> impl IntoResponse {
     if !host.token_ok(q.get("token").map(String::as_str).unwrap_or("")) {
         return StatusCode::UNAUTHORIZED.into_response();
@@ -79,7 +171,7 @@ async fn session(host: Arc<Host>, mut sock: WebSocket) {
                 Some(Ok(Message::Text(t))) => {
                     if let Ok(v) = serde_json::from_str::<serde_json::Value>(t.as_str()) {
                         if v["type"] == "press" {
-                            if let Some(k) = v["key"].as_u64() { host.press(k as usize); }
+                            if let Some(k) = v["key"].as_u64() { host.press(k as usize); host.release(k as usize); }
                         }
                     }
                 }

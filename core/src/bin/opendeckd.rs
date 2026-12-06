@@ -20,7 +20,7 @@ mod tools {
 
     pub fn list_hid() -> Result<()> {
         let api = hidapi::HidApi::new()?;
-        println!("{:<10} {:<28} {:<6} {}", "VID:PID", "product", "iface", "driver");
+        println!("{:<10} {:<28} {:<6} driver", "VID:PID", "product", "iface");
         for d in api.device_list() {
             let driver = if device::elgato::model(d.vendor_id(), d.product_id()).is_some() {
                 "elgato"
@@ -114,9 +114,28 @@ fn config_dir() -> PathBuf {
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.iter().any(|a| a == "--help") {
-        println!("opendeckd [--lan] [--port N] [--profile FILE]\n  --lan  listen on all interfaces so iPhone/iPad can connect (token required)");
+    const USAGE: &str = "opendeckd [--lan] [--port N] [--profile FILE]
+  --lan                listen on all interfaces so iPhone/iPad can connect (token required)
+  --install-plugin F   install a .streamDeckPlugin file or *.sdPlugin folder, then exit
+diagnostics:
+  --list-hid           list HID devices and which driver claims them
+  --probe VID:PID      print raw input reports (verify key mapping)
+  --strip-test VID:PID [--size N]   send test images to side-strip slots 15..=17
+  --test-pattern VID:PID            paint every key with its number";
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        println!("{USAGE}");
         return Ok(());
+    }
+    // Reject typos (e.g. `list-hid`) instead of silently starting the daemon.
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--lan" | "--list-hid" => {}
+            "--port" | "--profile" | "--install-plugin" | "--probe" | "--strip-test" | "--size" | "--test-pattern" => {
+                it.next();
+            }
+            _ => anyhow::bail!("unknown argument `{a}`\n{USAGE}"),
+        }
     }
     if args.iter().any(|a| a == "--list-hid") {
         return tools::list_hid();
@@ -130,11 +149,15 @@ async fn main() -> anyhow::Result<()> {
     if let Some(id) = arg_val(&args, "--test-pattern") {
         return tools::test_pattern(&id);
     }
+    if let Some(f) = arg_val(&args, "--install-plugin") {
+        let dst = opendeck_core::plugins::install(std::path::Path::new(&f), &opendeck_core::plugins::plugins_dir(&config_dir()))?;
+        println!("installed {}", dst.display());
+        return Ok(());
+    }
     let lan = args.iter().any(|a| a == "--lan");
-    let arg = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
-    let port: u16 = arg("--port").and_then(|p| p.parse().ok()).unwrap_or(7878);
+    let port: u16 = arg_val(&args, "--port").and_then(|p| p.parse().ok()).unwrap_or(7878);
     let dir = config_dir();
-    let ppath = arg("--profile").map(PathBuf::from).unwrap_or(dir.join("profile.json"));
+    let ppath = arg_val(&args, "--profile").map(PathBuf::from).unwrap_or(dir.join("profile.json"));
     let profile = Profile::load_or_create(&ppath)?;
 
     // Persist the pairing token so remote devices stay paired across restarts.
@@ -157,6 +180,8 @@ async fn main() -> anyhow::Result<()> {
     if !lan {
         println!("loopback only; use --lan to allow iPhone/iPad on your network");
     }
+    let pport = opendeck_core::plugins::start(host.clone(), dir.clone()).await?;
+    println!("Stream Deck plugins: {} loaded (SDK port {pport}, folder {})", host.catalog().plugins.len(), opendeck_core::plugins::plugins_dir(&dir).display());
     let h = host.clone();
     std::thread::spawn(move || hardware::run(h));
     tokio::signal::ctrl_c().await?;
