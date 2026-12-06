@@ -1,6 +1,6 @@
 use crate::actions::{self, Outcome};
 use crate::plugins::{Catalog, Cmd};
-use crate::profile::{Action, KeyCfg, Page, Profile};
+use crate::profile::{app_matches, Action, DeviceFile, KeyCfg, Page, Profile};
 use crate::{icons, render};
 use image::{DynamicImage, RgbImage};
 use serde::Serialize;
@@ -52,19 +52,34 @@ pub struct State {
     pub devices: Vec<String>,
 }
 
-/// One deck's profile and what it shows right now.
+/// One deck: its profiles (each with pages) and what it shows right now.
 struct Deck {
-    profile: Profile,
+    profiles: Vec<Profile>,
+    active: usize,
     /// Shape of the connected hardware (None for the remote deck / never connected this run).
     layout: Option<Layout>,
     page: usize,
     /// Set while an app-bound page is shown automatically: the page to go back to afterwards.
     app_return: Option<usize>,
+    /// Set while an app-bound profile is shown automatically: the profile to go back to.
+    profile_return: Option<usize>,
 }
 
 impl Deck {
-    fn new(profile: Profile) -> Self {
-        Deck { profile, layout: None, page: 0, app_return: None }
+    fn new(profiles: Vec<Profile>, active: usize) -> Self {
+        let active = active.min(profiles.len().saturating_sub(1));
+        Deck { profiles, active, layout: None, page: 0, app_return: None, profile_return: None }
+    }
+    fn profile(&self) -> &Profile {
+        &self.profiles[self.active]
+    }
+    /// Show profile `i` from its first page.
+    fn show(&mut self, i: usize) {
+        if i != self.active {
+            self.active = i;
+            self.page = 0;
+            self.app_return = None;
+        }
     }
 }
 
@@ -104,7 +119,7 @@ impl Host {
         Host {
             token,
             path: None,
-            decks: Mutex::new(BTreeMap::from([(String::new(), Deck::new(profile))])),
+            decks: Mutex::new(BTreeMap::from([(String::new(), Deck::new(vec![profile], 0))])),
             devices: Mutex::new(vec![]),
             version: Arc::new(AtomicU64::new(1)),
             auto_icons: Arc::new(Mutex::new(HashMap::new())),
@@ -133,37 +148,54 @@ impl Host {
         Some(path.with_file_name("devices").join(format!("{slug}.json")))
     }
 
-    /// Make sure `dev` has a profile: load its file, or start an empty one shaped like the hardware.
+    /// Persist `dev`'s profiles. The remote deck ("") has one profile in `profile.json`.
+    /// The active profile saved is the one the user picked, not one an app switched to.
+    fn persist(&self, dev: &str, d: &Deck) -> Result<(), String> {
+        let Some(path) = self.path_for(dev) else { return Ok(()) };
+        let r = if dev.is_empty() {
+            d.profiles[0].save(&path)
+        } else {
+            DeviceFile { active: d.profile_return.unwrap_or(d.active), profiles: d.profiles.clone() }.save(&path)
+        };
+        r.map_err(|e| format!("save failed: {e}"))
+    }
+
+    /// Make sure `dev` has profiles: load its file, or start one shaped like the hardware.
     pub fn add_device(&self, dev: &str, layout: Layout) {
         if let Some(d) = self.decks.lock().unwrap().get_mut(dev) {
             d.layout = Some(layout);
             return;
         }
         let path = self.path_for(dev);
-        let profile = path.as_deref().filter(|p| p.exists()).and_then(|p| Profile::load(p).ok()).unwrap_or_else(|| {
-            // Same grid as the default profile: start from it, so setups made before
-            // per-device profiles keep working. Otherwise an empty profile shaped like the deck.
-            let def = self.profile("");
-            let p = if def.cols == layout.cols && def.rows == layout.rows {
-                Profile { name: dev.to_string(), strip: layout.strip.min(16), ..def }
-            } else {
-                Profile {
-                    name: dev.to_string(),
-                    cols: layout.cols.clamp(1, 8),
-                    rows: layout.rows.clamp(1, 8),
-                    strip: layout.strip.min(16),
-                    brightness: def.brightness,
-                    pages: vec![Page { name: "Home".into(), ..Default::default() }],
+        let file = path.as_deref().filter(|p| p.exists()).and_then(|p| DeviceFile::load(p).ok());
+        let mut deck = match file {
+            Some(f) => Deck::new(f.profiles, f.active),
+            None => {
+                // Same grid as the default profile: start from it, so setups made before
+                // per-device profiles keep working. Otherwise an empty profile shaped like the deck.
+                let def = self.profile("");
+                let p = if def.cols == layout.cols && def.rows == layout.rows {
+                    Profile { name: "Default".into(), strip: layout.strip.min(16), apps: vec![], ..def }
+                } else {
+                    Profile {
+                        name: "Default".into(),
+                        cols: layout.cols.clamp(1, 8),
+                        rows: layout.rows.clamp(1, 8),
+                        strip: layout.strip.min(16),
+                        brightness: def.brightness,
+                        pages: vec![Page { name: "Home".into(), ..Default::default() }],
+                        apps: vec![],
+                    }
+                };
+                let d = Deck::new(vec![p], 0);
+                if let Err(e) = self.persist(dev, &d) {
+                    eprintln!("saving profile for {dev}: {e}");
                 }
-            };
-            if let Some(path) = &path {
-                if let Err(e) = p.save(path) {
-                    eprintln!("saving profile for {dev} failed: {e:#}");
-                }
+                d
             }
-            p
-        });
-        self.decks.lock().unwrap().entry(dev.to_string()).or_insert_with(|| Deck::new(profile)).layout = Some(layout);
+        };
+        deck.layout = Some(layout);
+        self.decks.lock().unwrap().entry(dev.to_string()).or_insert(deck);
         self.notify();
     }
 
@@ -172,16 +204,24 @@ impl Host {
         self.decks.lock().unwrap().keys().cloned().collect()
     }
 
-    /// Validate, persist and apply a new profile for `dev`.
+    /// Validate, persist and apply `dev`'s active profile.
     pub fn set_profile(&self, dev: &str, p: Profile) -> Result<(), String> {
+        let i = self.profiles(dev).1;
+        self.set_profile_at(dev, i, p)
+    }
+
+    /// Validate, persist and apply profile `i` of `dev`.
+    pub fn set_profile_at(&self, dev: &str, i: usize, p: Profile) -> Result<(), String> {
         p.validate()?;
-        if let Some(path) = self.path_for(dev) {
-            p.save(&path).map_err(|e| format!("save failed: {e}"))?;
-        }
-        let pages = p.pages.len();
         let mut decks = self.decks.lock().unwrap();
-        let d = decks.entry(dev.to_string()).or_insert_with(|| Deck::new(p.clone()));
-        d.profile = p;
+        let d = decks.entry(dev.to_string()).or_insert_with(|| Deck::new(vec![p.clone()], 0));
+        let Some(slot) = d.profiles.get_mut(i) else { return Err(format!("no profile {i}")) };
+        let old = std::mem::replace(slot, p);
+        if let Err(e) = self.persist(dev, d) {
+            d.profiles[i] = old;
+            return Err(e);
+        }
+        let pages = d.profile().pages.len();
         if d.page >= pages {
             d.page = 0;
         }
@@ -193,10 +233,81 @@ impl Host {
         Ok(())
     }
 
-    /// `dev`'s profile; an unknown deck gets the default one.
+    /// `dev`'s active profile; an unknown deck gets the default one.
     pub fn profile(&self, dev: &str) -> Profile {
         let decks = self.decks.lock().unwrap();
-        decks.get(dev).or_else(|| decks.get("")).map(|d| d.profile.clone()).unwrap_or_default()
+        decks.get(dev).or_else(|| decks.get("")).map(|d| d.profile().clone()).unwrap_or_default()
+    }
+
+    /// Profile `i` of `dev`.
+    pub fn profile_at(&self, dev: &str, i: usize) -> Option<Profile> {
+        self.decks.lock().unwrap().get(dev)?.profiles.get(i).cloned()
+    }
+
+    /// Names of `dev`'s profiles and the index of the active one.
+    pub fn profiles(&self, dev: &str) -> (Vec<String>, usize) {
+        self.decks.lock().unwrap().get(dev).map_or((vec![], 0), |d| (d.profiles.iter().map(|p| p.name.clone()).collect(), d.active))
+    }
+
+    /// Show profile `i` on `dev` (and remember it as the deck's profile).
+    pub fn select_profile(&self, dev: &str, i: usize) {
+        let mut decks = self.decks.lock().unwrap();
+        let Some(d) = decks.get_mut(dev) else { return };
+        if i >= d.profiles.len() {
+            return;
+        }
+        d.show(i);
+        d.profile_return = None;
+        if let Err(e) = self.persist(dev, d) {
+            eprintln!("{e}");
+        }
+        drop(decks);
+        self.notify();
+    }
+
+    /// Add an empty profile shaped like the active one and show it. Not for the remote deck.
+    pub fn add_profile(&self, dev: &str, name: &str) -> Option<usize> {
+        if dev.is_empty() {
+            return None;
+        }
+        let mut decks = self.decks.lock().unwrap();
+        let d = decks.get_mut(dev)?;
+        let cur = d.profile();
+        let p = Profile { name: name.into(), pages: vec![Page { name: "Home".into(), ..Default::default() }], apps: vec![], ..cur.clone() };
+        d.profiles.push(p);
+        let i = d.profiles.len() - 1;
+        d.show(i);
+        d.profile_return = None;
+        let r = self.persist(dev, d);
+        drop(decks);
+        if let Err(e) = r {
+            eprintln!("{e}");
+        }
+        self.notify();
+        Some(i)
+    }
+
+    /// Delete profile `i` (never the last one).
+    pub fn remove_profile(&self, dev: &str, i: usize) -> bool {
+        let mut decks = self.decks.lock().unwrap();
+        let Some(d) = decks.get_mut(dev) else { return false };
+        if d.profiles.len() <= 1 || i >= d.profiles.len() {
+            return false;
+        }
+        d.profiles.remove(i);
+        if d.active >= i && d.active > 0 {
+            d.active -= 1;
+        }
+        d.page = 0;
+        d.app_return = None;
+        d.profile_return = None;
+        let r = self.persist(dev, d);
+        drop(decks);
+        if let Err(e) = r {
+            eprintln!("{e}");
+        }
+        self.notify();
+        true
     }
 
     /// Hardware shape of `dev`, once it has connected.
@@ -271,6 +382,13 @@ impl Host {
             self.send_plugin(Cmd::KeyDown(ctx));
             return;
         }
+        if let Action::SwitchProfile { profile } = &action {
+            match self.profiles(dev).0.iter().position(|n| n.eq_ignore_ascii_case(profile.trim())) {
+                Some(i) => self.select_profile(dev, i),
+                None => eprintln!("no profile named {profile:?} on {dev:?}"),
+            }
+            return;
+        }
         let pages = self.profile(dev).pages.len().max(1);
         match actions::run(&action) {
             Ok(Outcome::SwitchPage(n)) => self.set_page(dev, n),
@@ -293,36 +411,50 @@ impl Host {
     pub fn set_page(&self, dev: &str, n: usize) {
         let mut decks = self.decks.lock().unwrap();
         let Some(d) = decks.get_mut(dev) else { return };
-        if n < d.profile.pages.len() && d.page != n {
+        if n < d.profile().pages.len() && d.page != n {
             d.page = n;
             drop(decks);
             self.notify();
         }
     }
 
-    /// App bindings of every deck, to notice edits (see `focus::watch`).
+    /// App bindings of every deck (profiles and pages), to notice edits (see `focus::watch`).
     pub fn app_bindings(&self) -> Vec<Vec<String>> {
-        self.decks.lock().unwrap().values().flat_map(|d| d.profile.pages.iter().map(|p| p.apps.clone())).collect()
+        let decks = self.decks.lock().unwrap();
+        decks.values().flat_map(|d| d.profiles.iter().flat_map(|p| std::iter::once(p.apps.clone()).chain(p.pages.iter().map(|pg| pg.apps.clone())))).collect()
     }
 
-    /// The frontmost app changed: on every deck, show its page (`Page::apps`), or go back to
-    /// the page that was showing before an app page took over.
+    /// The frontmost app changed. On every deck: show the profile bound to it (`Profile::apps`)
+    /// or go back to the one shown before; then likewise for pages of that profile (`Page::apps`).
     pub fn app_focus(&self, ids: &[String]) {
         let mut changed = false;
         for d in self.decks.lock().unwrap().values_mut() {
-            let before = d.page;
-            match d.profile.page_for_app(ids) {
+            let before = (d.active, d.page);
+            match d.profiles.iter().position(|p| app_matches(&p.apps, ids)) {
+                Some(t) => {
+                    if t != d.active {
+                        d.profile_return.get_or_insert(d.active);
+                        d.show(t);
+                    }
+                }
+                None => {
+                    if let Some(r) = d.profile_return.take() {
+                        d.show(r.min(d.profiles.len() - 1));
+                    }
+                }
+            }
+            match d.profile().page_for_app(ids) {
                 Some(t) => {
                     d.app_return.get_or_insert(d.page);
                     d.page = t;
                 }
                 None => {
                     if let Some(r) = d.app_return.take() {
-                        d.page = r.min(d.profile.pages.len().saturating_sub(1));
+                        d.page = r.min(d.profile().pages.len().saturating_sub(1));
                     }
                 }
             }
-            changed |= d.page != before;
+            changed |= (d.active, d.page) != before;
         }
         if changed {
             self.notify();
@@ -369,17 +501,17 @@ impl Host {
     pub fn set_key_settings(&self, ctx: &str, settings: serde_json::Value) -> bool {
         let Some((dev, page, index)) = parse_context(ctx) else { return false };
         let mut decks = self.decks.lock().unwrap();
-        let Some(p) = decks.get_mut(&dev).map(|d| &mut d.profile) else { return false };
+        let Some(d) = decks.get_mut(&dev) else { return false };
+        let a = d.active;
+        let p = &mut d.profiles[a];
         let Some(k) = p.pages.get_mut(page).and_then(|pg| pg.keys.iter_mut().find(|k| k.index == index)) else { return false };
         let Action::Plugin { settings: s, .. } = &mut k.action else { return false };
         if *s == settings {
             return true;
         }
         *s = settings;
-        if let Some(path) = self.path_for(&dev) {
-            if let Err(e) = p.save(&path) {
-                eprintln!("saving plugin settings failed: {e:#}");
-            }
+        if let Err(e) = self.persist(&dev, d) {
+            eprintln!("saving plugin settings failed: {e}");
         }
         drop(decks);
         self.notify();
@@ -545,6 +677,41 @@ mod tests {
         h2.add_device("Ulanzi AU05", lay);
         assert_eq!(h2.profile("Ulanzi AU05").name, "Edited");
         assert_eq!(parse_context(&context("Ulanzi AU05", 2, 5)), Some(("Ulanzi AU05".into(), 2, 5)));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+    #[test]
+    fn profiles_and_app_switching() {
+        let dir = std::env::temp_dir().join(format!("odk-prof-{}", std::process::id()));
+        let lay = Layout { cols: 5, rows: 3, strip: 3, dials: 0 };
+        // An old one-profile device file still loads.
+        std::fs::create_dir_all(dir.join("devices")).unwrap();
+        Profile { name: "Old".into(), ..Profile::default() }.save(&dir.join("devices/Deck.json")).unwrap();
+        let h = Host::new(Profile::default(), "t".into()).with_path(dir.join("p.json"));
+        h.add_device("Deck", lay);
+        assert_eq!(h.profiles("Deck"), (vec!["Old".to_string()], 0));
+        // A second profile bound to an app.
+        assert_eq!(h.add_profile("Deck", "Code"), Some(1));
+        let mut code = h.profile("Deck");
+        code.apps = vec!["com.microsoft.VSCode".into()];
+        h.set_profile("Deck", code).unwrap();
+        h.select_profile("Deck", 0);
+        h.press("Deck", 14); // page 1 of "Old"
+        let ids = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        h.app_focus(&ids(&["Code", "com.microsoft.vscode"]));
+        assert_eq!((h.profiles("Deck").1, h.page("Deck")), (1, 0));
+        // Saved file keeps the profile the user picked, not the app's.
+        assert_eq!(DeviceFile::load(&dir.join("devices/Deck.json")).unwrap().active, 0);
+        h.app_focus(&ids(&["Finder"]));
+        assert_eq!(h.profiles("Deck").1, 0, "back to the profile shown before");
+        // Switch-profile action, by name.
+        let mut old = h.profile("Deck");
+        old.pages[0].keys.push(KeyCfg { index: 3, label: String::new(), color: [0; 3], icon: None, action: Action::SwitchProfile { profile: "code".into() } });
+        h.set_profile("Deck", old).unwrap();
+        h.press("Deck", 3);
+        assert_eq!(h.profiles("Deck").1, 1);
+        assert!(h.remove_profile("Deck", 1));
+        assert!(!h.remove_profile("Deck", 0), "never the last profile");
+        assert_eq!(h.add_profile("", "x"), None, "remote deck has one profile");
         let _ = std::fs::remove_dir_all(dir);
     }
     #[test]

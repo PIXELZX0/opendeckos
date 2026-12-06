@@ -100,6 +100,35 @@ pub fn parse(s: &str) -> Result<HotKey, String> {
     Ok(HotKey { mods, key: key.ok_or_else(|| format!("no key in '{s}'"))? })
 }
 
+/// Shortcut text for a recorded key press, e.g. (ctrl, alt, shift, meta, "4") -> "cmd+shift+4".
+/// `key` is the unshifted key name as UI toolkits report it ("a", "f5", "enter", "pageup", "-").
+/// Fails for keys a hotkey cannot send, or a bare modifier.
+pub fn record(ctrl: bool, alt: bool, shift: bool, meta: bool, key: &str) -> Result<String, String> {
+    let key = key.trim().to_ascii_lowercase();
+    if key.is_empty() || matches!(key.as_str(), "control" | "ctrl" | "alt" | "option" | "shift" | "cmd" | "command" | "meta" | "platform" | "fn" | "function") {
+        return Err("press a key together with the modifiers".into());
+    }
+    let key = match key.as_str() {
+        "arrowup" => "up",
+        "arrowdown" => "down",
+        "arrowleft" => "left",
+        "arrowright" => "right",
+        " " => "space",
+        "+" => return Err("'+' cannot be used in a shortcut".into()),
+        k => k,
+    };
+    let mut parts = vec![];
+    for (on, name) in [(ctrl, "ctrl"), (alt, "alt"), (shift, "shift"), (meta, "cmd")] {
+        if on {
+            parts.push(name);
+        }
+    }
+    parts.push(key);
+    let text = parts.join("+");
+    parse(&text)?;
+    Ok(text)
+}
+
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub fn send(hk: &HotKey) -> anyhow::Result<()> {
     use enigo::{Direction, Enigo, Key, Keyboard, Settings};
@@ -198,6 +227,15 @@ mod tests {
         assert_eq!(parse("alt+pagedown").unwrap().key, Named::PageDown);
         assert_eq!(parse("f20").unwrap().key, Named::F(20));
         assert_eq!(parse("volumeup").unwrap().key, Named::VolumeUp);
+    }
+    #[test]
+    fn records() {
+        assert_eq!(record(false, false, true, true, "4").unwrap(), "shift+cmd+4");
+        assert_eq!(record(true, true, false, false, "Delete").unwrap(), "ctrl+alt+delete");
+        assert_eq!(record(false, false, false, false, "f13").unwrap(), "f13");
+        assert_eq!(record(false, false, false, false, "ArrowLeft").unwrap(), "left");
+        assert!(record(false, false, true, false, "shift").is_err());
+        assert!(record(false, false, false, false, "capslock").is_err());
     }
     #[test]
     fn rejects() {

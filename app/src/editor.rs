@@ -43,6 +43,7 @@ enum Kind {
     PageInd,
     Clock,
     Date,
+    Profile,
     Run,
     Page,
     Next,
@@ -51,7 +52,7 @@ enum Kind {
 }
 
 /// Built-in actions as (kind, name, glyph, category).
-const BUILTINS: [(Kind, &str, &str, &str); 16] = [
+const BUILTINS: [(Kind, &str, &str, &str); 17] = [
     (Kind::Url, "Website", "↗", "System"),
     (Kind::App, "Open App", "◰", "System"),
     (Kind::Hotkey, "Hotkey", "⌘", "System"),
@@ -66,6 +67,7 @@ const BUILTINS: [(Kind, &str, &str, &str); 16] = [
     (Kind::Next, "Next Page", "→", "Navigation"),
     (Kind::Prev, "Previous Page", "←", "Navigation"),
     (Kind::PageInd, "Page Indicator", "⋯", "Navigation"),
+    (Kind::Profile, "Switch Profile", "⇄", "Navigation"),
     (Kind::Clock, "Clock", "◷", "Display"),
     (Kind::Date, "Date", "▦", "Display"),
 ];
@@ -82,6 +84,7 @@ impl Kind {
             Action::OpenApp { .. } => Kind::App,
             Action::PageIndicator => Kind::PageInd,
             Action::Clock => Kind::Clock,
+            Action::SwitchProfile { .. } => Kind::Profile,
             Action::Date => Kind::Date,
             Action::Run { .. } => Kind::Run,
             Action::Page { .. } => Kind::Page,
@@ -103,6 +106,7 @@ impl Kind {
             Kind::Media(i) => Action::Hotkey { keys: MEDIA_KEYS[i].into() },
             Kind::PageInd => Action::PageIndicator,
             Kind::Clock => Action::Clock,
+            Kind::Profile => Action::SwitchProfile { profile: text.into() },
             Kind::Date => Action::Date,
             Kind::Run => Action::Run { command: text.into() },
             Kind::Page => Action::Page { page },
@@ -216,6 +220,10 @@ pub struct Editor {
     dev: String,
     /// The user picked a deck; until then follow the first one that connects.
     dev_chosen: bool,
+    /// Index of the profile being edited (follows the deck's active profile).
+    prof: usize,
+    profile_name: Entity<TextInput>,
+    profile_apps: Entity<TextInput>,
     /// Profile last known to be live on the host; `draft` is the working copy, saved automatically.
     base: Profile,
     draft: Profile,
@@ -238,6 +246,9 @@ pub struct Editor {
     hex: Entity<TextInput>,
     collapsed: HashSet<String>,
     faces: HashMap<usize, (String, Arc<Image>)>,
+    /// Recording a shortcut for the selected Hotkey key: the next key press is captured here.
+    recording: bool,
+    rec_focus: FocusHandle,
     /// Built-in action glyphs for the action list and inspector.
     glyphs: HashMap<String, Option<Arc<Image>>>,
     // autosave bookkeeping
@@ -253,7 +264,9 @@ impl Editor {
         let search = mk(cx, "Search keys and pages…");
         let filter = mk(cx, "Search actions");
         let page_name = mk(cx, "Page name");
-        let page_apps = mk(cx, "Auto-show for apps: Safari, com.microsoft.VSCode, code.exe");
+        let page_apps = mk(cx, "Show this page while these apps are in front: Safari, code.exe");
+        let profile_name = mk(cx, "Profile name");
+        let profile_apps = mk(cx, "Switch to this profile for apps: Safari, com.microsoft.VSCode, code.exe");
         let label = mk(cx, "Title (\\n = new line)");
         let icon = mk(cx, "Custom image path (optional)");
         let value = mk(cx, "");
@@ -263,6 +276,8 @@ impl Editor {
             cx.observe(&filter, |_, _, cx| cx.notify()),
             cx.observe(&page_name, |this, _, cx| this.on_page_name(cx)),
             cx.observe(&page_apps, |this, _, cx| this.on_page_apps(cx)),
+            cx.observe(&profile_name, |this, _, cx| this.on_profile_name(cx)),
+            cx.observe(&profile_apps, |this, _, cx| this.on_profile_apps(cx)),
             cx.observe(&label, |this, _, cx| this.on_label(cx)),
             cx.observe(&icon, |this, _, cx| this.on_icon(cx)),
             cx.observe(&value, |this, _, cx| this.on_value(cx)),
@@ -270,12 +285,16 @@ impl Editor {
         ];
         // Start on the first connected deck, if any.
         let dev = host.devices().into_iter().next().unwrap_or_default();
+        let prof = host.profiles(&dev).1;
         let draft = host.profile(&dev);
         let host_page = host.page(&dev);
         let mut ed = Editor {
             host,
             dev,
             dev_chosen: false,
+            prof,
+            profile_name,
+            profile_apps,
             base: draft.clone(),
             prev_draft: draft.clone(),
             draft,
@@ -301,6 +320,8 @@ impl Editor {
             last_edit: Instant::now(),
             last_try: None,
             _subs: subs,
+            recording: false,
+            rec_focus: cx.focus_handle(),
         };
         ed.sync_inputs(cx);
 
@@ -333,7 +354,14 @@ impl Editor {
                 self.select_dev(d, cx);
             }
         }
-        let live = self.host.profile(&self.dev);
+        if self.host.profiles(&self.dev).1 != self.prof {
+            // The deck switched profile (app focus, a key, another editor): follow it.
+            if self.draft != self.base {
+                self.save(cx);
+            }
+            self.reload(cx);
+        }
+        let live = self.host.profile_at(&self.dev, self.prof).unwrap_or_else(|| self.host.profile(&self.dev));
         if live != self.base {
             if self.draft == self.base {
                 self.draft = live.clone();
@@ -359,7 +387,7 @@ impl Editor {
         // Plugin settings are changed by the plugin / its property inspector, not here. If a slot still holds
         // what was last saved there, take the live settings (they may have changed meanwhile). A slot whose
         // key was moved or replaced keeps the settings that travelled with it.
-        let live = self.host.profile(&self.dev);
+        let live = self.host.profile_at(&self.dev, self.prof).unwrap_or_else(|| self.host.profile(&self.dev));
         let plugin_at = |p: &Profile, pi: usize, i: usize| match p.key(pi, i).map(|k| &k.action) {
             Some(Action::Plugin { uuid, settings }) => Some((uuid.clone(), settings.clone())),
             _ => None,
@@ -378,7 +406,7 @@ impl Editor {
         }
         self.prev_draft = self.draft.clone();
         self.last_try = Some(self.draft.clone());
-        match self.host.set_profile(&self.dev, self.draft.clone()) {
+        match self.host.set_profile_at(&self.dev, self.prof, self.draft.clone()) {
             Ok(()) => {
                 self.base = self.draft.clone();
                 self.status = None;
@@ -407,6 +435,9 @@ impl Editor {
         self.page_name.update(cx, |i, cx| i.set_text(&name, cx));
         let apps = self.draft.pages.get(self.page).map(|p| p.apps.join(", ")).unwrap_or_default();
         self.page_apps.update(cx, |i, cx| i.set_text(&apps, cx));
+        let (pn, pa) = (self.draft.name.clone(), self.draft.apps.join(", "));
+        self.profile_name.update(cx, |i, cx| i.set_text(&pn, cx));
+        self.profile_apps.update(cx, |i, cx| i.set_text(&pa, cx));
         let (label, icon, value, hex) = match self.selected() {
             Some(k) => (k.label.replace('\n', "\\n"), k.icon.clone().unwrap_or_default(), action_text(&k.action), hex_color(k.color)),
             None => Default::default(),
@@ -431,6 +462,7 @@ impl Editor {
             self.select_page(page, cx);
         }
         self.sel = key;
+        self.recording = false;
         self.sync_inputs(cx);
         cx.notify();
     }
@@ -455,6 +487,65 @@ impl Editor {
                 cx.notify();
             }
         }
+    }
+
+    fn on_profile_name(&mut self, cx: &mut Context<Self>) {
+        let t = self.profile_name.read(cx).text().trim().to_string();
+        if !t.is_empty() && self.draft.name != t {
+            self.draft.name = t;
+            cx.notify();
+        }
+    }
+
+    fn on_profile_apps(&mut self, cx: &mut Context<Self>) {
+        let apps: Vec<String> = self.profile_apps.read(cx).text().split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+        if self.draft.apps != apps {
+            self.draft.apps = apps;
+            cx.notify();
+        }
+    }
+
+    /// Show and edit another profile of this deck.
+    fn select_profile(&mut self, i: usize, cx: &mut Context<Self>) {
+        if self.draft != self.base {
+            self.save(cx);
+        }
+        self.host.select_profile(&self.dev, i);
+        self.reload(cx);
+    }
+
+    fn add_profile(&mut self, cx: &mut Context<Self>) {
+        if self.draft != self.base {
+            self.save(cx);
+        }
+        let n = self.host.profiles(&self.dev).0.len() + 1;
+        if self.host.add_profile(&self.dev, &format!("Profile {n}")).is_some() {
+            self.reload(cx);
+        }
+    }
+
+    fn delete_profile(&mut self, cx: &mut Context<Self>) {
+        if self.host.remove_profile(&self.dev, self.prof) {
+            self.reload(cx);
+        }
+    }
+
+    /// Profiles of the deck: pick, add, rename, bind to apps, delete. Pages live inside a profile.
+    fn profile_bar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let bar = div().flex().items_center().gap_2().px_4().py_2().flex_none().bg(rgb(PANEL)).border_b_1().border_color(rgb(LINE)).text_sm();
+        if self.dev.is_empty() {
+            return bar.child(div().text_color(rgb(MUTED)).child("Remote deck (iPhone/iPad): one profile"));
+        }
+        let (names, active) = self.host.profiles(&self.dev);
+        let mut bar = bar.child(div().text_color(rgb(MUTED)).child("PROFILE"));
+        for (i, n) in names.into_iter().enumerate() {
+            bar = bar.child(button(("prof", i), n, i == active).on_click(cx.listener(move |this, _, _, cx| this.select_profile(i, cx))));
+        }
+        bar.child(button("add-prof", "+ Profile", false).on_click(cx.listener(|this, _, _, cx| this.add_profile(cx))))
+            .child(div().w(px(12.)))
+            .child(div().w(px(150.)).child(self.profile_name.clone()))
+            .child(div().flex_1().min_w_0().child(self.profile_apps.clone()))
+            .child(button("del-prof", "Delete profile", false).text_color(rgb(DANGER)).on_click(cx.listener(|this, _, _, cx| this.delete_profile(cx))))
     }
 
     fn on_label(&mut self, cx: &mut Context<Self>) {
@@ -654,6 +745,27 @@ impl Editor {
         Some(img)
     }
 
+    /// A key press while recording: becomes the selected key's shortcut.
+    fn record_key(&mut self, k: &Keystroke, cx: &mut Context<Self>) {
+        let m = &k.modifiers;
+        if k.key == "escape" && !(m.control || m.alt || m.shift || m.platform) {
+            self.recording = false;
+        } else {
+            match opendeck_core::hotkey::record(m.control, m.alt, m.shift, m.platform, &k.key) {
+                Ok(text) => {
+                    self.recording = false;
+                    self.status = None;
+                    self.value.update(cx, |t, cx| t.set_text(&text, cx));
+                }
+                // A bare modifier: keep waiting for the key.
+                Err(_) if k.key.is_empty() => {}
+                Err(e) => self.status = Some((e, true)),
+            }
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
     /// The glyph a built-in action draws on its key, on a list-icon background.
     fn glyph_img(&mut self, kind: Kind) -> Option<ImageSource> {
         let a = kind.build("", 0);
@@ -735,6 +847,12 @@ impl Editor {
             self.save(cx);
         }
         self.dev = dev;
+        self.reload(cx);
+    }
+
+    /// Load the deck's active profile into the editor.
+    fn reload(&mut self, cx: &mut Context<Self>) {
+        self.prof = self.host.profiles(&self.dev).1;
         let live = self.host.profile(&self.dev);
         self.base = live.clone();
         self.prev_draft = live.clone();
@@ -1130,7 +1248,36 @@ impl Editor {
                 Kind::App => "App name or path, e.g. Safari, /Applications/Slack.app, notepad.exe",
                 _ => "Command (runs on this computer)",
             };
-            right = right.child(caption(hint)).child(self.value.clone());
+            right = right.child(caption(hint));
+            if kind == Kind::Hotkey {
+                let rec = if self.recording {
+                    div()
+                        .id("rec-box")
+                        .track_focus(&self.rec_focus)
+                        .px_3()
+                        .py_1()
+                        .rounded_md()
+                        .bg(rgb(0x5a1f1f))
+                        .border_1()
+                        .border_color(rgb(DANGER))
+                        .text_sm()
+                        .child("● Press the shortcut… (Esc cancels)")
+                        .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| this.record_key(&ev.keystroke, cx)))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.recording = false;
+                            cx.notify();
+                        }))
+                } else {
+                    button("rec", "● Record", false).on_click(cx.listener(|this, _, window, cx| {
+                        this.recording = true;
+                        window.focus(&this.rec_focus);
+                        cx.notify();
+                    }))
+                };
+                right = right.child(div().flex().gap_2().items_center().child(div().flex_1().child(self.value.clone())).child(rec));
+            } else {
+                right = right.child(self.value.clone());
+            }
         }
         if let Action::Page { page: target } = key.action {
             let mut pg = div().flex().flex_wrap().gap_2();
@@ -1138,6 +1285,20 @@ impl Editor {
                 pg = pg.child(button(("target", i), p.name.clone(), i == target).on_click(cx.listener(move |this, _, _, cx| this.set_target_page(i, cx))));
             }
             right = right.child(caption("GO TO")).child(pg);
+        }
+        if let Action::SwitchProfile { profile } = &key.action {
+            let mut pg = div().flex().flex_wrap().gap_2();
+            for (i, n) in self.host.profiles(&self.dev).0.into_iter().enumerate() {
+                let on = n.eq_ignore_ascii_case(profile);
+                let name = n.clone();
+                pg = pg.child(button(("tprof", i), n, on).on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(k) = this.key_mut() {
+                        k.action = Action::SwitchProfile { profile: name.clone() };
+                    }
+                    cx.notify();
+                })));
+            }
+            right = right.child(caption("SWITCH TO")).child(pg);
         }
         if let Action::Plugin { settings, .. } = &key.action {
             match &plugin_def {
@@ -1184,7 +1345,11 @@ impl Editor {
 }
 
 impl Render for Editor {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Clicking elsewhere ends recording.
+        if self.recording && !self.rec_focus.is_focused(window) && window.focused(cx).is_some() {
+            self.recording = false;
+        }
         div()
             .size_full()
             .bg(rgb(CANVAS))
@@ -1192,6 +1357,7 @@ impl Render for Editor {
             .flex()
             .flex_col()
             .child(self.header(cx))
+            .child(self.profile_bar(cx))
             .child(
                 div()
                     .flex()

@@ -18,6 +18,8 @@ pub enum Action {
     PrevPage,
     /// Shows "page / pages"; pressing it goes to the next page.
     PageIndicator,
+    /// Show another profile of the same deck, by name.
+    SwitchProfile { profile: String },
     /// Display only: the local time.
     Clock,
     /// Display only: today's date.
@@ -77,6 +79,49 @@ pub struct Profile {
     #[serde(default)]
     pub strip: usize,
     pub pages: Vec<Page>,
+    /// Switch to this profile while one of these apps is in front (see `Page::apps` for the names).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub apps: Vec<String>,
+}
+
+/// A hardware deck's profiles (`devices/<model>.json`); `active` is the one shown.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct DeviceFile {
+    #[serde(default)]
+    pub active: usize,
+    pub profiles: Vec<Profile>,
+}
+
+impl DeviceFile {
+    /// Also reads the older one-profile file.
+    pub fn load(path: &std::path::Path) -> anyhow::Result<DeviceFile> {
+        let text = std::fs::read_to_string(path)?;
+        if let Ok(f) = serde_json::from_str::<DeviceFile>(&text) {
+            anyhow::ensure!(!f.profiles.is_empty(), "no profiles in {}", path.display());
+            return Ok(f);
+        }
+        Ok(DeviceFile { active: 0, profiles: vec![serde_json::from_str(&text)?] })
+    }
+
+    pub fn save(&self, path: &std::path::Path) -> anyhow::Result<()> {
+        write_json(path, self)
+    }
+}
+
+/// Write via a temp file and rename, so a crash never leaves half a file.
+fn write_json(path: &std::path::Path, v: &impl Serialize) -> anyhow::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, serde_json::to_string_pretty(v)?)?;
+    std::fs::rename(tmp, path)?;
+    Ok(())
+}
+
+/// True when any of `ids` (frontmost app's names) is in `apps`, case-insensitively.
+pub fn app_matches(apps: &[String], ids: &[String]) -> bool {
+    apps.iter().any(|a| !a.trim().is_empty() && ids.iter().any(|id| id.eq_ignore_ascii_case(a.trim())))
 }
 
 impl Default for Profile {
@@ -88,6 +133,7 @@ impl Default for Profile {
             rows: 3,
             brightness: 70,
             strip: 0,
+            apps: vec![],
             pages: vec![
                 Page {
                     name: "Home".into(),
@@ -150,13 +196,7 @@ impl Profile {
     }
 
     pub fn save(&self, path: &std::path::Path) -> anyhow::Result<()> {
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_string_pretty(self)?)?;
-        std::fs::rename(tmp, path)?;
-        Ok(())
+        write_json(path, self)
     }
 
     pub fn load(path: &std::path::Path) -> anyhow::Result<Profile> {
@@ -177,7 +217,7 @@ impl Profile {
 
     /// First page bound to the app identified by any of `ids` (see `Page::apps`).
     pub fn page_for_app(&self, ids: &[String]) -> Option<usize> {
-        self.pages.iter().position(|pg| pg.apps.iter().any(|a| ids.iter().any(|id| !a.trim().is_empty() && id.eq_ignore_ascii_case(a.trim()))))
+        self.pages.iter().position(|pg| app_matches(&pg.apps, ids))
     }
 
     pub fn key(&self, page: usize, index: usize) -> Option<&KeyCfg> {

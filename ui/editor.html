@@ -75,7 +75,7 @@ function side() {
   <label>색상</label><input id="f_color" type="color" value="${hex(k.color)}">
   <label>아이콘 이미지 경로 (선택)</label><input id="f_icon" value="${k.icon || ""}">
   <label>동작</label>
-  <select id="f_type">${[["none","없음"],["open_url","URL 열기"],["open_app","앱 열기"],["hotkey","단축키"],["run","명령 실행"],["page","페이지 이동"],["next_page","다음 페이지"],["prev_page","이전 페이지"],["page_indicator","페이지 표시"]].concat(a.type === "plugin" ? [["plugin","플러그인: " + a.uuid]] : [])
+  <select id="f_type">${[["none","없음"],["open_url","URL 열기"],["open_app","앱 열기"],["hotkey","단축키"],["run","명령 실행"],["page","페이지 이동"],["next_page","다음 페이지"],["prev_page","이전 페이지"],["page_indicator","페이지 표시"],["switch_profile","프로필 전환"],["clock","시계"],["date","날짜"]].concat(a.type === "plugin" ? [["plugin","플러그인: " + a.uuid]] : [])
     .map(([v, t]) => `<option value="${v}" ${a.type === v ? "selected" : ""}>${t}</option>`).join("")}</select>
   <div id="f_extra"></div>
   <div class="bar"><button id="apply" class="save">적용</button>${exists ? '<button id="del">삭제</button>' : ""}</div>`;
@@ -83,15 +83,38 @@ function side() {
     const t = $("f_type").value;
     $("f_extra").innerHTML = t === "open_url" ? `<label>URL</label><input id="f_v" value="${a.url || ""}">`
       : t === "open_app" ? `<label>앱 이름 또는 경로</label><input id="f_v" value="${a.app || ""}">`
-      : t === "hotkey" ? `<label>예: cmd+shift+4, ctrl+c, f5, playpause, volumeup, mute</label><input id="f_v" value="${a.keys || ""}">`
+      : t === "switch_profile" ? `<label>프로필 이름</label><input id="f_v" value="${a.profile || ""}">`
+      : t === "hotkey" ? `<label>예: cmd+shift+4, ctrl+c, f5, playpause, volumeup, mute</label><input id="f_v" value="${a.keys || ""}"><button id="rec" type="button">● 녹화</button>`
       : t === "run" ? `<label>명령 (호스트에서 실행)</label><input id="f_v" value="${(a.command || "").replace(/"/g, "&quot;")}">`
       : t === "page" ? `<label>페이지</label><select id="f_v">${profile.pages.map((p, i) => `<option value="${i}" ${a.page === i ? "selected" : ""}>${p.name}</option>`).join("")}</select>` : "";
   };
-  extra(); $("f_type").onchange = extra;
+  // Hotkey recording: the next key press (with modifiers) becomes the shortcut. Esc cancels.
+  const keyName = e => ({ ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right", " ": "space", Escape: "escape", Enter: "enter",
+    Backspace: "backspace", Delete: "delete", Tab: "tab", PageUp: "pageup", PageDown: "pagedown", Home: "home", End: "end" })[e.key]
+    || (/^F\d+$/.test(e.key) ? e.key.toLowerCase() : e.code.startsWith("Key") ? e.code.slice(3).toLowerCase() : e.code.startsWith("Digit") ? e.code.slice(5)
+    : { Minus: "-", Equal: "=", BracketLeft: "[", BracketRight: "]", Semicolon: ";", Quote: "'", Comma: ",", Period: ".", Slash: "/", Backslash: "\\", Backquote: "`" }[e.code]);
+  const wireRec = () => {
+    const b = $("rec"); if (!b) return;
+    b.onclick = () => {
+      b.textContent = "● 단축키를 누르세요 (Esc 취소)";
+      const on = e => {
+        if (["Shift", "Control", "Alt", "Meta"].includes(e.key)) return;
+        e.preventDefault(); e.stopPropagation();
+        window.removeEventListener("keydown", on, true);
+        b.textContent = "● 녹화";
+        const k = keyName(e);
+        if (e.key === "Escape" && !e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey) return;
+        if (!k) return alert("이 키는 단축키로 보낼 수 없습니다");
+        $("f_v").value = [e.ctrlKey && "ctrl", e.altKey && "alt", e.shiftKey && "shift", e.metaKey && "cmd", k].filter(Boolean).join("+");
+      };
+      window.addEventListener("keydown", on, true);
+    };
+  };
+  extra(); wireRec(); $("f_type").onchange = () => { extra(); wireRec(); };
   $("apply").onclick = () => {
     const t = $("f_type").value, v = $("f_v")?.value ?? "";
-    const action = t === "open_url" ? { type: t, url: v } : t === "hotkey" ? { type: t, keys: v } : t === "open_app" ? { type: t, app: v }
-      : t === "run" ? { type: t, command: v } : t === "page" ? { type: t, page: +v } : t === "plugin" ? a : { type: ["next_page", "prev_page", "page_indicator"].includes(t) ? t : "none" };
+    const action = t === "open_url" ? { type: t, url: v } : t === "hotkey" ? { type: t, keys: v } : t === "open_app" ? { type: t, app: v } : t === "switch_profile" ? { type: t, profile: v }
+      : t === "run" ? { type: t, command: v } : t === "page" ? { type: t, page: +v } : t === "plugin" ? a : { type: ["next_page", "prev_page", "page_indicator", "clock", "date"].includes(t) ? t : "none" };
     const nk = { index: sel, label: $("f_label").value, color: rgb($("f_color").value), icon: $("f_icon").value || null, action };
     const keys = profile.pages[page].keys.filter(x => x.index !== sel); keys.push(nk);
     profile.pages[page].keys = keys; draw();
