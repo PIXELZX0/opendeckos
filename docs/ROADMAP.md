@@ -33,14 +33,17 @@
 - ⬜ TestFlight 배포
 
 ## Phase 3 — 기기 확장
-- ⬜ Mirabox 외 모델(N3/N4/HSV293S 등) 추가, 모델별 키 순서·이미지 방향 테이블
+- 🟡 Ajazz AKP03/05/153/815, Mirabox N3/N4, Soomfon·Redragon 등 모델 표 (키 순서·이미지 방향·다이얼). 실기기 미검증
+- 🟡 Ulanzi D200 드라이버 (ZIP 페이지 업로드). 실기기 미검증
+- ✅ Ulanzi AU05 Vibe Key: TEA 암호화 벤더 채널 + 핸드셰이크·하트비트·훅 모드. 키 3·노브 실기기 확인 (macOS)
+- ⬜ AKP05/N4 다이얼 화면·터치바 이미지
 - ⬜ Elgato는 실기기 보유자 피드백으로 검증 (직접 테스트 불가)
-- ⬜ Ulanzi D200 등 (프로토콜 분석부터)
 - ⬜ Elgato Original(v1, BMP), Mini, Pedal, Neo, Plus (다이얼·터치 스트립)
 - ⬜ 기기 정의를 `devices.json`으로 외부화 (코드 수정 없이 모델 추가)
 
 ## Phase 4 — 사용성
-- ⬜ 폴더/중첩 페이지, 다중 프로필, 앱 포커스 시 자동 전환
+- 🟡 앱 포커스 시 페이지 자동 전환 (macOS lsappinfo / Windows / Linux X11 xdotool). 단위 테스트, Windows는 컴파일만 확인
+- ⬜ 폴더/중첩 페이지, 다중 프로필
 - ⬜ 멀티 액션(순차 실행), 토글/상태 아이콘, 키 길게 누르기
 - ⬜ 트레이/메뉴바, 로그인 시 자동 시작
 - ⬜ 프로필 가져오기/내보내기, 아이콘 팩

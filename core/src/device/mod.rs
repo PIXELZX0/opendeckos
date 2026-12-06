@@ -1,5 +1,7 @@
+pub mod au05;
 pub mod elgato;
 pub mod mirabox;
+pub mod ulanzi;
 
 use anyhow::Result;
 use image::RgbImage;
@@ -50,6 +52,14 @@ pub fn open(api: &hidapi::HidApi, d: &hidapi::DeviceInfo) -> Option<Box<dyn Deck
     if let Some(m) = mirabox::model(d.vendor_id(), d.product_id()) {
         let dev = d.open_device(api).ok()?;
         return Some(Box::new(mirabox::MiraboxDeck::new(dev, m)));
+    }
+    if au05::matches(d.vendor_id(), d.product_id(), d.usage_page()) {
+        let dev = d.open_device(api).ok()?;
+        return Some(Box::new(au05::Au05Deck::new(dev)));
+    }
+    if ulanzi::matches(d.vendor_id(), d.product_id(), d.interface_number(), d.usage_page()) {
+        let dev = d.open_device(api).ok()?;
+        return Some(Box::new(ulanzi::UlanziDeck::new(dev)));
     }
     None
 }

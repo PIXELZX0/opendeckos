@@ -44,10 +44,14 @@ fn default_color() -> [u8; 3] {
     [32, 36, 48]
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct Page {
     pub name: String,
     pub keys: Vec<KeyCfg>,
+    /// Show this page automatically while one of these apps is in front
+    /// (app name or bundle id / exe name, case-insensitive, e.g. "Safari", "com.apple.Safari", "code.exe").
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub apps: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -57,7 +61,8 @@ pub struct Profile {
     pub cols: usize,
     pub rows: usize,
     pub brightness: u8,
-    /// Extra keys in the side strip (Mirabox HSV293S: 3). Indices follow the grid: cols*rows + n.
+    /// Extra keys after the grid: side strip (HSV293S: 3), plain buttons, and 3 per dial
+    /// [turn left, press, turn right]. Indices follow the grid: cols*rows + n.
     #[serde(default)]
     pub strip: usize,
     pub pages: Vec<Page>,
@@ -80,10 +85,12 @@ impl Default for Profile {
                         k(1, "Mail", [200, 70, 50], Action::OpenUrl { url: "mailto:".into() }),
                         k(14, "More", [90, 60, 160], Action::Page { page: 1 }),
                     ],
+                    apps: vec![],
                 },
                 Page {
                     name: "More".into(),
                     keys: vec![k(14, "Back", [90, 60, 160], Action::Page { page: 0 })],
+                    apps: vec![],
                 },
             ],
         }
@@ -96,8 +103,8 @@ impl Profile {
         if !(1..=8).contains(&self.cols) || !(1..=8).contains(&self.rows) {
             return Err("cols/rows must be 1..=8".into());
         }
-        if self.strip > 8 {
-            return Err("strip must be 0..=8".into());
+        if self.strip > 16 {
+            return Err("strip must be 0..=16".into());
         }
         if self.brightness > 100 {
             return Err("brightness must be 0..=100".into());
@@ -155,6 +162,11 @@ impl Profile {
         }
         std::fs::write(path, serde_json::to_string_pretty(&p)?)?;
         Ok(p)
+    }
+
+    /// First page bound to the app identified by any of `ids` (see `Page::apps`).
+    pub fn page_for_app(&self, ids: &[String]) -> Option<usize> {
+        self.pages.iter().position(|pg| pg.apps.iter().any(|a| ids.iter().any(|id| !a.trim().is_empty() && id.eq_ignore_ascii_case(a.trim()))))
     }
 
     pub fn key(&self, page: usize, index: usize) -> Option<&KeyCfg> {
