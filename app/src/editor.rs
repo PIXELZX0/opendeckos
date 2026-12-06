@@ -659,9 +659,9 @@ impl Editor {
         let a = kind.build("", 0);
         let body = opendeck_core::icons::builtin(&a)?;
         self.glyphs
-            .entry(body.clone())
+            .entry(format!("{:?}{body}", opendeck_core::icons::tile(&a)))
             .or_insert_with(|| {
-                let pic = opendeck_core::icons::glyph_image(&body, false)?;
+                let pic = opendeck_core::icons::action_image(&a, false, true)?;
                 let png = render::encode_png(&render::compose([58, 58, 58], Some(&pic), "", None, 56));
                 Some(Arc::new(Image::from_bytes(ImageFormat::Png, png)))
             })

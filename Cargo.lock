@@ -3809,6 +3809,9 @@ name = "opendeckos"
 version = "0.1.0"
 dependencies = [
  "gpui",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-foundation",
  "open",
  "opendeck-core",
  "serde_json",

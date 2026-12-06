@@ -48,8 +48,11 @@ pub struct KeyCfg {
     pub action: Action,
 }
 
+/// Key background when none was chosen.
+pub const DEFAULT_COLOR: [u8; 3] = [32, 36, 48];
+
 fn default_color() -> [u8; 3] {
-    [32, 36, 48]
+    DEFAULT_COLOR
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]

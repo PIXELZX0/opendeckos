@@ -71,7 +71,7 @@ cargo run --bin opendeckd               # 호스트 (127.0.0.1:7878)
 cargo run --bin opendeckd -- --lan      # iPhone/iPad 접속 허용 (토큰 필수)
 cd ios && xcodegen && open OpenDeckOS.xcodeproj   # iOS/iPadOS (macOS + Xcode 15+ 필요)
 cargo run -p opendeckos                 # GPUI 데스크톱 앱 (OPENDECK_LAN=1 로 iPhone/iPad 허용)
-scripts/bundle-macos.sh                 # 아이콘 포함 target/release/OpenDeckOS.app 생성 (macOS)
+scripts/bundle-macos.sh                 # 아이콘 포함 target/release/OpenDeckOS.app 생성 (macOS; cargo run 때도 Dock 아이콘 표시)
 ```
 프로필: 기기마다 따로 `~/.opendeckos/devices/<모델>.json` (처음 연결 시 생성: 기본 프로필과 격자가 같으면 그것을 복사, 아니면 기기 모양의 빈 프로필). `~/.opendeckos/profile.json`은 iPhone/iPad 원격 덱용 기본 프로필. 같은 모델 두 대는 프로필을 공유합니다.
 액션: `open_url`, `open_app`, `hotkey`, `run`, `page`, `next_page`, `prev_page`, `page_indicator`, `clock`, `date`; `strip`: 세로 띠 키 개수. · 편집기: `http://127.0.0.1:7878/editor?token=…` (앱의 "Edit profile…" 버튼). 페어링 토큰: `~/.opendeckos/token`.
@@ -95,7 +95,7 @@ scripts/bundle-macos.sh                 # 아이콘 포함 target/release/OpenDe
 - **Media**: 재생/일시정지, 다음 곡, 이전 곡, 볼륨 업/다운, 음소거. 단축키 이름으로도 사용 가능: `playpause`, `nexttrack`, `prevtrack`, `volumeup`, `volumedown`, `mute`.
 - **Page Indicator**: `현재 / 전체` 페이지와 페이지 이름 표시, 누르면 다음 페이지.
 - **Display**(표시 전용, 눌러도 동작 없음): **Clock**(`23:01 Sun`, 분이 바뀌면 갱신), **Date**(`Dec 6 2026`).
-- 기본 동작(Website·Hotkey·Run·페이지 이동 등)은 그림이 없으면 동작 아이콘을 그리고, 제목은 그 아래에 표시.
+- 기본 동작은 그림이 없으면 Stream Deck처럼 **동작별 색 타일 + 흰 아이콘**으로 그리고 제목은 아래에 표시(웹 파랑, 앱 보라, 미디어 분홍, 페이지 청록, 시계 주황 등). 배경색을 직접 고르면 그 색 위에 아이콘만 그림.
 - **Hotkey**: `cmd+shift+4`, `ctrl+c`, `f1`–`f20` 등. macOS에서 한글 입력 중이어도 글자 키는 자판 위치로 보냄. macOS는 **손쉬운 사용(Accessibility) 권한** 필요(없으면 로그에 안내). `opendeckd --send-hotkey "cmd+n"`으로 확인 가능.
 
 ## 편집기 (GPUI)

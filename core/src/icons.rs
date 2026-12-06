@@ -9,8 +9,6 @@ use std::process::Command;
 /// Where a key's default picture comes from.
 #[derive(Debug, PartialEq)]
 pub enum Source {
-    /// Built-in glyph (media keys), ready immediately.
-    Glyph(&'static str),
     /// Favicon of this host name.
     Site(String),
     /// Icon of an installed application (name or path).
@@ -21,7 +19,6 @@ pub fn source(a: &Action) -> Option<Source> {
     match a {
         Action::OpenUrl { url } => site(url).map(Source::Site),
         Action::OpenApp { app } if !app.trim().is_empty() => Some(Source::App(app.trim().to_string())),
-        Action::Hotkey { keys } => glyph(keys).map(Source::Glyph),
         _ => None,
     }
 }
@@ -42,7 +39,39 @@ const MEDIA: [(&str, &str); 6] = [
     ("mute", r#"<path d="M6 18h8l10-8v28l-10-8H6z"/><path d="M30 18l12 12M42 18L30 30" stroke="white" stroke-width="3"/>"#),
 ];
 
-const S: &str = r#"fill="none" stroke="white" stroke-width="3" stroke-linecap="round" stroke-linejoin="round""#;
+const S: &str = r#"fill="none" stroke="white" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round""#;
+
+/// Tile colours (top, bottom of the gradient) per built-in action, Stream Deck style:
+/// one colour per kind of action so keys are told apart at a glance.
+pub fn tile(a: &Action) -> Option<(u32, u32)> {
+    Some(match a {
+        Action::OpenUrl { .. } => (0x3d8bfd, 0x1a56c4),
+        Action::OpenApp { .. } => (0x8b6cf0, 0x5536c4),
+        Action::Hotkey { keys } if glyph(keys).is_some() => (0xf0567f, 0xb8264f),
+        Action::Hotkey { .. } => (0x5b6b80, 0x323c4a),
+        Action::Run { .. } => (0x3a3f47, 0x15181d),
+        Action::Page { .. } | Action::NextPage | Action::PrevPage | Action::PageIndicator => (0x22b8a0, 0x0f7a68),
+        Action::Clock => (0xf5a524, 0xc96d0a),
+        Action::Date => (0xf06b3c, 0xc23d14),
+        _ => return None,
+    })
+}
+
+/// A built-in action's key picture: glyph on its colour tile (`tiled`), or the bare glyph.
+pub fn action_image(a: &Action, raised: bool, tiled: bool) -> Option<DynamicImage> {
+    let body = builtin(a)?;
+    match tile(a).filter(|_| tiled) {
+        None => glyph_image(&body, raised),
+        Some((top, bottom)) => {
+            let (vb, x, w) = if raised { ("-18 -10 84 84", -18, 84) } else { ("-12 -12 72 72", -12, 72) };
+            let y = if raised { -10 } else { -12 };
+            let svg = format!(
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="{vb}" fill="white"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#{top:06x}"/><stop offset="1" stop-color="#{bottom:06x}"/></linearGradient><radialGradient id="h" cx=".5" cy="0" r="1"><stop offset="0" stop-color="white" stop-opacity=".22"/><stop offset=".6" stop-color="white" stop-opacity="0"/></radialGradient></defs><rect x="{x}" y="{y}" width="{w}" height="{w}" fill="url(#g)"/><rect x="{x}" y="{y}" width="{w}" height="{w}" fill="url(#h)"/>{body}</svg>"##
+            );
+            crate::render::render_svg(svg.as_bytes())
+        }
+    }
+}
 
 /// Glyph of a built-in action, also its fallback while a favicon/app icon loads or when there is none.
 pub fn builtin(a: &Action) -> Option<String> {
@@ -100,7 +129,6 @@ pub fn padded(img: DynamicImage) -> DynamicImage {
 /// Blocking: the cached picture for `src`, fetching it into `dir` first if needed.
 pub fn fetch(src: &Source, dir: &Path) -> Option<DynamicImage> {
     let (name, get): (String, fn(&str, &Path) -> bool) = match src {
-        Source::Glyph(g) => return glyph_image(g, false),
         Source::Site(h) => (format!("site-{h}.png"), fetch_site),
         Source::App(a) => (format!("app-{}.png", slug(a)), fetch_app),
     };
@@ -109,7 +137,6 @@ pub fn fetch(src: &Source, dir: &Path) -> Option<DynamicImage> {
         std::fs::create_dir_all(dir).ok()?;
         let key = match src {
             Source::Site(h) | Source::App(h) => h,
-            Source::Glyph(_) => unreachable!(),
         };
         if !get(key, &file) {
             return None;
@@ -187,9 +214,9 @@ mod tests {
         assert_eq!(source(&Action::OpenUrl { url: "https://user@www.GitHub.com:443/x?y".into() }), Some(Source::Site("www.github.com".into())));
         assert_eq!(source(&Action::OpenUrl { url: "mailto:a@b".into() }), None);
         assert_eq!(source(&Action::OpenApp { app: " Safari ".into() }), Some(Source::App("Safari".into())));
-        assert!(matches!(source(&Action::Hotkey { keys: "VolumeUp".into() }), Some(Source::Glyph(_))));
-        assert_eq!(source(&Action::Hotkey { keys: "cmd+volumeup".into() }), None);
-        assert_eq!(source(&Action::Hotkey { keys: "cmd+c".into() }), None);
+        assert_eq!(source(&Action::Hotkey { keys: "VolumeUp".into() }), None);
+        assert_eq!(tile(&Action::Hotkey { keys: "VolumeUp".into() }), tile(&Action::Hotkey { keys: "mute".into() }));
+        assert_ne!(tile(&Action::Hotkey { keys: "mute".into() }), tile(&Action::Hotkey { keys: "cmd+c".into() }));
     }
     #[test]
     fn glyphs_render() {
@@ -198,6 +225,8 @@ mod tests {
         }
         for a in [Action::OpenUrl { url: String::new() }, Action::Run { command: String::new() }, Action::NextPage, Action::Clock, Action::Date, Action::Hotkey { keys: "cmd+c".into() }] {
             assert!(glyph_image(&builtin(&a).unwrap(), true).is_some());
+            let t = action_image(&a, true, true).unwrap().to_rgba8();
+            assert_eq!(t.get_pixel(0, 0).0[3], 255, "tile is opaque");
         }
         assert_eq!(padded(DynamicImage::new_rgba8(30, 30)).width(), 40);
     }

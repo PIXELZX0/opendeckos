@@ -399,21 +399,28 @@ impl Host {
     pub fn render_cfg(&self, cfg: Option<&KeyCfg>, ctx: &str, size: u32) -> RgbImage {
         let Some(cfg) = cfg else { return render::render_key(None, size) };
         let custom = cfg.icon.as_deref().and_then(|p| self.icon(Path::new(p)));
+        // The action's colour tile unless the user picked a background colour.
+        let tiled = cfg.color == crate::profile::DEFAULT_COLOR || cfg.color == [0, 0, 0];
+        // Text keys (clock, date, page indicator) use the tile's colour as a flat background.
+        let text_color = match icons::tile(&cfg.action) {
+            Some((_, bottom)) if tiled => [(bottom >> 16) as u8, (bottom >> 8) as u8, bottom as u8],
+            _ => cfg.color,
+        };
         if let Action::PageIndicator = cfg.action {
             let (dev, page, _) = parse_context(ctx).unwrap_or_default();
             let p = self.profile(&dev);
             let name = p.pages.get(page).map_or("", |pg| pg.name.as_str());
             let title = if cfg.label.is_empty() { format!("{} / {}\n{name}", page + 1, p.pages.len()) } else { cfg.label.clone() };
-            return render::compose(cfg.color, custom.as_deref(), &title, None, size);
+            return render::compose(text_color, custom.as_deref(), &title, None, size);
         }
         if let Action::Clock | Action::Date = cfg.action {
             let t = crate::clock::now();
             let text = if cfg.action == Action::Clock { crate::clock::clock_text(t) } else { crate::clock::date_text(t) };
             let title = if cfg.label.is_empty() { text } else { format!("{text}\n{}", cfg.label) };
-            return render::compose(cfg.color, custom.as_deref(), &title, None, size);
+            return render::compose(text_color, custom.as_deref(), &title, None, size);
         }
         let Action::Plugin { uuid, .. } = &cfg.action else {
-            let image = custom.or_else(|| self.auto_icon(&cfg.action)).or_else(|| self.builtin_icon(&cfg.action, !cfg.label.is_empty()));
+            let image = custom.or_else(|| self.auto_icon(&cfg.action)).or_else(|| self.builtin_icon(&cfg.action, !cfg.label.is_empty(), tiled));
             return render::compose(cfg.color, image.as_deref(), &cfg.label, None, size);
         };
         let o = self.overlay(ctx);
@@ -425,11 +432,11 @@ impl Host {
     }
 
     /// Built-in action glyph (cached).
-    fn builtin_icon(&self, a: &Action, raised: bool) -> Option<Arc<DynamicImage>> {
+    fn builtin_icon(&self, a: &Action, raised: bool, tiled: bool) -> Option<Arc<DynamicImage>> {
         let body = icons::builtin(a)?;
-        let key = format!("glyph{raised}{body}");
+        let key = format!("glyph{raised}{tiled}{:?}{body}", icons::tile(a));
         let mut cache = self.auto_icons.lock().unwrap();
-        cache.entry(key).or_insert_with(|| icons::glyph_image(&body, raised).map(Arc::new)).clone()
+        cache.entry(key).or_insert_with(|| icons::action_image(a, raised, tiled).map(Arc::new)).clone()
     }
 
     /// The action's default picture; starts loading it in the background on first use.
@@ -439,11 +446,6 @@ impl Host {
         let mut cache = self.auto_icons.lock().unwrap();
         if let Some(hit) = cache.get(&key) {
             return hit.clone();
-        }
-        if let icons::Source::Glyph(_) = src {
-            let img = icons::fetch(&src, Path::new("")).map(Arc::new);
-            cache.insert(key, img.clone());
-            return img;
         }
         cache.insert(key.clone(), None);
         let dir = self.path.as_ref().map_or_else(|| std::env::temp_dir().join("opendeckos"), |p| p.with_file_name("icon-cache"));

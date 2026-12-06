@@ -49,6 +49,8 @@ fn main() {
 
     Application::new().run(move |cx: &mut App| {
         text_input::bind_keys(cx);
+        #[cfg(target_os = "macos")]
+        set_dock_icon();
         let bounds = Bounds::centered(None, size(px(1280.), px(820.)), cx);
         let (host, remote, web, plugins_dir) = (host.clone(), remote.clone(), web.clone(), plugins_dir.clone());
         cx.open_window(
@@ -65,4 +67,17 @@ fn main() {
         cx.activate(true);
     });
     drop(rt);
+}
+
+/// Show the OpenDeckOS icon in the Dock even when not run from the .app bundle.
+#[cfg(target_os = "macos")]
+fn set_dock_icon() {
+    use objc2::{AllocAnyThread, MainThreadMarker};
+    use objc2_app_kit::{NSApplication, NSImage};
+    use objc2_foundation::NSData;
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let data = NSData::with_bytes(include_bytes!("../assets/icon.png"));
+    if let Some(img) = NSImage::initWithData(NSImage::alloc(), &data) {
+        unsafe { NSApplication::sharedApplication(mtm).setApplicationIconImage(Some(&img)) };
+    }
 }

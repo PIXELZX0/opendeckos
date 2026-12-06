@@ -16,3 +16,7 @@ tokio = { version = "1", features = ["rt-multi-thread"] }
 # so build-time shader compilation fails unless `xcodebuild -downloadComponent MetalToolchain` was run.
 [target.'cfg(target_os = "macos")'.dependencies]
 gpui = { version = "0.2.2", features = ["runtime_shaders"] }
+# Dock icon when run without the .app bundle (cargo run).
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSImage", "NSResponder"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSData"] }
