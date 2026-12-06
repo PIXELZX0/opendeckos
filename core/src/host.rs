@@ -168,13 +168,9 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("odk-{}", std::process::id()));
         let path = dir.join("p.json");
         let h = Host::new(Profile::default(), "t".into()).with_path(path.clone());
-        let mut p = Profile::default();
-        p.name = "Edited".into();
-        h.set_profile(p).unwrap();
+        h.set_profile(Profile { name: "Edited".into(), ..Profile::default() }).unwrap();
         assert_eq!(Profile::load(&path).unwrap().name, "Edited");
-        let mut bad = Profile::default();
-        bad.cols = 0;
-        assert!(h.set_profile(bad).is_err());
+        assert!(h.set_profile(Profile { cols: 0, ..Profile::default() }).is_err());
         assert_eq!(h.profile().name, "Edited");
         let _ = std::fs::remove_dir_all(dir);
     }

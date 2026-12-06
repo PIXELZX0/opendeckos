@@ -101,8 +101,8 @@ fn draw_vector_text(img: &mut RgbImage, fonts: &'static [fontdue::Font], text: &
                     let (tx, ty) = (gx + bx as i32, gy + by as i32);
                     if a > 0.0 && tx >= 0 && ty >= 0 && (tx as u32) < img.width() && (ty as u32) < img.height() {
                         let px_ref = img.get_pixel_mut(tx as u32, ty as u32);
-                        for i in 0..3 {
-                            px_ref.0[i] = (px_ref.0[i] as f32 * (1.0 - a) + fg[i] as f32 * a) as u8;
+                        for (c, f) in px_ref.0.iter_mut().zip(fg) {
+                            *c = (*c as f32 * (1.0 - a) + f as f32 * a) as u8;
                         }
                     }
                 }
@@ -180,7 +180,8 @@ mod tests {
         let cfg = KeyCfg { index: 0, label: "Hi".into(), color: [0, 0, 0], icon: None, action: Action::None };
         let img = render_key(Some(&cfg), 72);
         assert_eq!(img.dimensions(), (72, 72));
-        assert!(img.pixels().any(|p| p.0 == [255, 255, 255]));
+        // Antialiased glyphs may peak below 255, so check for bright pixels, not pure white.
+        assert!(img.pixels().filter(|p| p.0[0] > 128).count() > 20);
     }
     #[test]
     fn korean_label_does_not_panic() {

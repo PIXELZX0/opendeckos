@@ -143,13 +143,11 @@ mod tests {
     }
 
     fn three_pages() -> Profile {
-        let mut p = Profile::default();
-        p.pages = vec![
+        Profile { pages: vec![
             Page { name: "A".into(), keys: vec![key(0, "to-c", Action::Page { page: 2 }), key(1, "to-b", Action::Page { page: 1 })] },
             Page { name: "B".into(), keys: vec![key(0, "to-a", Action::Page { page: 0 })] },
             Page { name: "C".into(), keys: vec![] },
-        ];
-        p
+        ], ..Profile::default() }
     }
 
     #[test]
