@@ -1,7 +1,7 @@
-name: Windows build
+name: Release builds
 
-# Builds the Windows desktop app on every published release (and on demand)
-# and attaches OpenDeckOS-windows-x64.zip to the release.
+# Builds the desktop app on every published release (and on demand) and attaches
+# OpenDeckOS-windows-x64.zip and OpenDeckOS-macos.dmg to the release.
 on:
   release:
     types: [published]
@@ -11,7 +11,34 @@ permissions:
   contents: write
 
 jobs:
-  build:
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - name: Build universal app and DMG
+        env:
+          UNIVERSAL: "1"
+          DMG: "1"
+          VERSION: ${{ github.event.release.tag_name }}
+        run: |
+          export VERSION="${VERSION#v}"
+          [ -n "$VERSION" ] || unset VERSION
+          sh scripts/bundle-macos.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OpenDeckOS-macos
+          path: target/release/OpenDeckOS-macos.dmg
+      - name: Attach to release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ github.event.release.tag_name }}" target/release/OpenDeckOS-macos.dmg --clobber
+
+  windows:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4

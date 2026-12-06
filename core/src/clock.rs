@@ -31,7 +31,8 @@ pub fn now() -> Local {
 
 #[cfg(windows)]
 pub fn now() -> Local {
-    let t = unsafe { windows_sys::Win32::System::SystemInformation::GetLocalTime() };
+    let mut t: windows_sys::Win32::Foundation::SYSTEMTIME = unsafe { std::mem::zeroed() };
+    unsafe { windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut t) };
     Local {
         year: t.wYear as i32,
         month: t.wMonth as u32,

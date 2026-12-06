@@ -17,6 +17,7 @@
                BuildableIdentifier = "primary"
                BlueprintIdentifier = "FC8F42D7176526D4722B1B60"
                BuildableName = "OpenDeck OS.app"
+               BlueprintName = "OpenDeckOS-macOS"
                ReferencedContainer = "container:OpenDeckOS.xcodeproj">
             </BuildableReference>
          </BuildActionEntry>
@@ -46,6 +47,7 @@
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "FC8F42D7176526D4722B1B60"
             BuildableName = "OpenDeck OS.app"
+            BlueprintName = "OpenDeckOS-macOS"
             ReferencedContainer = "container:OpenDeckOS.xcodeproj">
          </BuildableReference>
       </BuildableProductRunnable>
@@ -62,6 +64,7 @@
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "FC8F42D7176526D4722B1B60"
             BuildableName = "OpenDeck OS.app"
+            BlueprintName = "OpenDeckOS-macOS"
             ReferencedContainer = "container:OpenDeckOS.xcodeproj">
          </BuildableReference>
       </BuildableProductRunnable>

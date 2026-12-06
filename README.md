@@ -134,19 +134,15 @@ On machines with little memory (about 12 GB), building the GPUI app can run out 
 
 ## Releases (CI)
 Publishing a GitHub release builds the apps:
-- **Windows**: GitHub Actions (`.github/workflows/windows.yml`) builds `OpenDeck OS.exe` and `opendeckd.exe` and attaches
-  `OpenDeckOS-windows-x64.zip` to the release. It can also be started by hand from the Actions tab.
-- **macOS and iOS**: Xcode Cloud builds the schemes of `ios/OpenDeckOS.xcodeproj`. Xcode Cloud workflows are stored in
-  App Store Connect, not in the repository, so set them up once:
-  1. Open `ios/OpenDeckOS.xcodeproj` in Xcode, set your team (or `DEVELOPMENT_TEAM` in `ios/project.yml`), then
-     *Product → Xcode Cloud → Create Workflow*.
-  2. Create one workflow per scheme: `OpenDeckOS` (iOS) and `OpenDeckOS-macOS` (macOS).
-  3. Start condition: **Tag Changes**, tags beginning with `v` (the tag a GitHub release creates).
-  4. Action: **Archive**. Distribution: TestFlight/App Store for iOS. For the macOS app choose Developer ID:
-     it reads USB devices and sends keystrokes, so it is not sandboxed and cannot go to the Mac App Store.
-
-  `ios/ci_scripts/ci_post_clone.sh` installs Rust for the macOS scheme, and `scripts/xcode-build-rust.sh` builds the
-  universal (arm64 + x86_64) binary during the Xcode build.
+- **Windows and macOS**: GitHub Actions (`.github/workflows/release.yml`) attaches two files to the release:
+  `OpenDeckOS-windows-x64.zip` (`OpenDeck OS.exe` and `opendeckd.exe`) and `OpenDeckOS-macos.dmg`
+  (universal `OpenDeck OS.app`, ad-hoc signed: on first launch, right-click the app and choose Open).
+  It can also be started by hand from the Actions tab.
+- **iOS**: Xcode Cloud (team `77ZHH246D9`, workflow `Default`) archives the `OpenDeckOS` scheme for App Store Connect
+  when a tag is pushed (a GitHub release creates one). Xcode Cloud workflows live in App Store Connect, not in the
+  repository: edit them in Xcode under *Product → Xcode Cloud → Manage Workflows*. The `OpenDeckOS-macOS` scheme
+  (built by `scripts/xcode-build-rust.sh`, Rust installed by `ios/ci_scripts/ci_post_clone.sh`) can be archived
+  the same way for a Developer ID build; the DMG on GitHub comes from GitHub Actions instead.
 
 After editing `ios/project.yml`, run `xcodegen` in `ios/` and commit the regenerated project (Xcode Cloud needs it in the repository).
 
