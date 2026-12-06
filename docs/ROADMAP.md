@@ -9,17 +9,18 @@
 |---|---|
 | Rust 코어 (프로필, 액션 엔진, 호스트, 핫플러그 하드웨어 루프) | ✅ 테스트 통과 |
 | Elgato Stream Deck V2 / MK.2 / XL / XL V2 드라이버 | 🟡 패킷 단위 테스트만 |
-| Mirabox / Ajazz 드라이버 | 🟡 실험적. **최우선 검증 대상**: `--list-hid` → `--probe` → `--test-pattern` 순으로 USB ID, 키 매핑, 이미지 방향 확정 |
+| Mirabox HSV293S 드라이버 | ✅ 실기기 검증 (표시·입력·페이지 전환). 오른쪽 세로 띠(보조 화면, 슬롯 15~17 버튼)는 미지원 |
+| Mirabox N3 등 다른 모델 | 🟡 실험적 (기기 없음, 커뮤니티 정보 기반) |
 | 기기 진단 도구 (`opendeckd --list-hid / --probe / --test-pattern`) | ✅ |
 | 액션: URL 열기, 명령 실행, 페이지 전환 | ✅ |
 | 액션: 단축키 (macOS/Windows, enigo) | 🟡 두 타깃 컴파일 확인, 실동작 미검증 |
-| 한글/유니코드 키 라벨 (시스템 폰트, 없으면 비트맵 폴백) | 🟡 |
+| 한글/유니코드 키 라벨 (내장 NanumGothic + 시스템 폰트 글자별 폴백) | ✅ 렌더링 테스트, 실기기 표시 확인 |
 | 프로필 검증·원자적 저장 | ✅ |
 | 웹 프로필 편집기 (`/editor`, 로컬 전용 쓰기) | ✅ API 검증 |
 | 헤드리스 호스트 `opendeckd` | ✅ |
 | GPUI 데스크톱 앱 (가상 덱 + 편집기 열기) | 🟡 **미컴파일**: 이 개발 환경에서 gpui 하위 의존성 `xattr`가 빌드 실패. macOS/Windows에서 `cargo run -p opendeckos`로 첫 빌드 확인 필요 |
 
-**Phase 1 종료 조건**: macOS·Windows에서 GPUI 앱 빌드/실행, Mirabox 실기기에서 키 입력·이미지 표시·밝기 확인.
+**Phase 1 종료 조건**: macOS·Windows에서 GPUI 앱 빌드/실행. (Mirabox 실기기 검증은 Linux에서 완료. 남은 것: 세로 띠 보조 화면, 밝기/절전 동작 확인)
 
 ## Phase 2 — iOS / iPadOS 클라이언트
 - 🟡 SwiftUI 원격 덱 (`ios/`) 작성됨, Xcode 빌드 미검증

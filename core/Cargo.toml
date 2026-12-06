@@ -18,7 +18,7 @@ axum = { version = "0.8", features = ["ws"] }
 font8x8 = "0.3"
 futures-util = "0.3"
 getrandom = "0.3"
-hidapi = "2"
+hidapi = { version = "2", default-features = false, features = ["macos-shared-device"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 open = "5"
 serde = { version = "1", features = ["derive"] }
@@ -29,3 +29,7 @@ fontdue = "0.9"
 
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
 enigo = "0.5"
+
+# This board's kernel has no CONFIG_HIDRAW, so use libusb on Linux (works on any distro).
+[target.'cfg(target_os = "linux")'.dependencies]
+hidapi = { version = "2", default-features = false, features = ["linux-static-libusb"] }

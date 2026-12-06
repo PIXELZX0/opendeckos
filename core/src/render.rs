@@ -3,10 +3,30 @@ use font8x8::{UnicodeFonts, BASIC_FONTS};
 use image::{imageops, Rgb, RgbImage};
 use std::sync::OnceLock;
 
+/// Bundled Korean-capable fallback (NanumGothic, SIL OFL; see assets/fonts/OFL.txt).
+const BUNDLED: &[u8] = include_bytes!("../assets/fonts/NanumGothic-Regular.ttf");
+
+/// Fonts to draw with, in priority order: an installed system font (if any), then the bundled one.
+fn fonts() -> &'static [fontdue::Font] {
+    static FONTS: OnceLock<Vec<fontdue::Font>> = OnceLock::new();
+    FONTS.get_or_init(|| {
+        let mut v = vec![];
+        v.extend(system_font());
+        if let Ok(f) = fontdue::Font::from_bytes(BUNDLED, fontdue::FontSettings::default()) {
+            v.push(f);
+        }
+        v
+    })
+}
+
+/// First font that actually has a glyph for `ch`.
+fn font_for(fonts: &'static [fontdue::Font], ch: char) -> &'static fontdue::Font {
+    fonts.iter().find(|f| f.lookup_glyph_index(ch) != 0).unwrap_or(&fonts[fonts.len() - 1])
+}
+
 /// First installed font from a CJK-capable preference list (Korean first).
-fn system_font() -> Option<&'static fontdue::Font> {
-    static FONT: OnceLock<Option<fontdue::Font>> = OnceLock::new();
-    FONT.get_or_init(|| {
+fn system_font() -> Option<fontdue::Font> {
+    {
         let mut db = fontdb::Database::new();
         db.load_system_fonts();
         let wanted = [
@@ -25,12 +45,11 @@ fn system_font() -> Option<&'static fontdue::Font> {
             }
         }
         None
-    })
-    .as_ref()
+    }
 }
 
 /// Wrap text into lines no wider than `max_w` pixels at `px` size.
-fn wrap(font: &fontdue::Font, text: &str, px: f32, max_w: f32) -> Vec<String> {
+fn wrap(fonts: &'static [fontdue::Font], text: &str, px: f32, max_w: f32) -> Vec<String> {
     let mut lines = vec![];
     let mut cur = String::new();
     let mut w = 0.0;
@@ -40,7 +59,7 @@ fn wrap(font: &fontdue::Font, text: &str, px: f32, max_w: f32) -> Vec<String> {
             w = 0.0;
             continue;
         }
-        let adv = font.metrics(ch, px).advance_width;
+        let adv = font_for(fonts, ch).metrics(ch, px).advance_width;
         if w + adv > max_w && !cur.is_empty() {
             lines.push(std::mem::take(&mut cur));
             w = 0.0;
@@ -54,12 +73,12 @@ fn wrap(font: &fontdue::Font, text: &str, px: f32, max_w: f32) -> Vec<String> {
     lines
 }
 
-fn draw_vector_text(img: &mut RgbImage, font: &fontdue::Font, text: &str, fg: [u8; 3]) {
+fn draw_vector_text(img: &mut RgbImage, fonts: &'static [fontdue::Font], text: &str, fg: [u8; 3]) {
     let size = img.width() as f32;
     let mut px = size / 4.0;
     let mut lines;
     loop {
-        lines = wrap(font, text, px, size * 0.9);
+        lines = wrap(fonts, text, px, size * 0.9);
         let h = lines.len() as f32 * px * 1.2;
         if (h <= size * 0.9 || px <= 9.0) || lines.is_empty() {
             break;
@@ -69,11 +88,11 @@ fn draw_vector_text(img: &mut RgbImage, font: &fontdue::Font, text: &str, fg: [u
     let line_h = px * 1.2;
     let mut y = (size - lines.len() as f32 * line_h) / 2.0;
     for line in lines {
-        let w: f32 = line.chars().map(|c| font.metrics(c, px).advance_width).sum();
+        let w: f32 = line.chars().map(|c| font_for(fonts, c).metrics(c, px).advance_width).sum();
         let mut x = (size - w) / 2.0;
         let baseline = y + px;
         for c in line.chars() {
-            let (m, bitmap) = font.rasterize(c, px);
+            let (m, bitmap) = font_for(fonts, c).rasterize(c, px);
             let gx = (x + m.xmin as f32).round() as i32;
             let gy = (baseline - m.height as f32 - m.ymin as f32).round() as i32;
             for by in 0..m.height {
@@ -110,8 +129,9 @@ pub fn render_key(cfg: Option<&KeyCfg>, size: u32) -> RgbImage {
         }
     }
     let fg = if luma(cfg.color) > 140.0 { Rgb([0, 0, 0]) } else { Rgb([255, 255, 255]) };
-    if let Some(font) = system_font() {
-        draw_vector_text(&mut img, font, &cfg.label, fg.0);
+    let fonts = fonts();
+    if !fonts.is_empty() {
+        draw_vector_text(&mut img, fonts, &cfg.label, fg.0);
         return img;
     }
     let scale = if cfg.label.chars().count() <= (size / 16) as usize { 2 } else { 1 };
@@ -166,6 +186,15 @@ mod tests {
     fn korean_label_does_not_panic() {
         let cfg = KeyCfg { index: 0, label: "녹화 시작\nREC".into(), color: [10, 10, 10], icon: None, action: Action::None };
         assert_eq!(render_key(Some(&cfg), 96).dimensions(), (96, 96));
+    }
+    #[test]
+    fn hangul_is_drawn_with_bundled_font() {
+        // Must not depend on installed fonts: Hangul pixels must appear.
+        let cfg = KeyCfg { index: 0, label: "한글".into(), color: [0, 0, 0], icon: None, action: Action::None };
+        let img = render_key(Some(&cfg), 85);
+        let lit = img.pixels().filter(|p| p.0[0] > 128).count();
+        assert!(lit > 100, "only {lit} lit pixels");
+        assert!(fonts().last().unwrap().lookup_glyph_index('한') != 0);
     }
     #[test]
     fn jpeg_magic() {

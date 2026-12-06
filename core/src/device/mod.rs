@@ -22,6 +22,10 @@ pub trait Deck: Send {
     fn set_brightness(&mut self, percent: u8) -> Result<()>;
     /// `key` is 0-based, left-to-right, top-to-bottom as seen by the user.
     fn set_key_image(&mut self, key: usize, img: &RgbImage) -> Result<()>;
+    /// Blank every key (removes factory images). Default: no-op.
+    fn clear(&mut self) -> Result<()> {
+        Ok(())
+    }
     /// Called after a batch of image updates.
     fn flush(&mut self) -> Result<()> {
         Ok(())

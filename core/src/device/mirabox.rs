@@ -15,12 +15,16 @@ pub struct Model {
     pub cols: usize,
     pub rows: usize,
     pub image: u32,
+    /// Clockwise degrees applied to the picture before sending (0/90/180/270).
+    pub rotation: u16,
+    /// Hardware numbers columns right-to-left, top-to-bottom (observed on HSV293S).
+    pub rtl_columns: bool,
 }
 
 /// Unverified USB IDs — add your device here after checking `opendeckd --list-hid`.
 pub const MODELS: &[Model] = &[
-    Model { vid: 0x5548, pid: 0x6670, name: "Mirabox HSV293S", cols: 5, rows: 3, image: 85 },
-    Model { vid: 0x5548, pid: 0x6603, name: "Mirabox N3", cols: 3, rows: 2, image: 60 },
+    Model { vid: 0x5548, pid: 0x6670, name: "Mirabox HSV293S", cols: 5, rows: 3, image: 85, rotation: 270, rtl_columns: true },
+    Model { vid: 0x5548, pid: 0x6603, name: "Mirabox N3", cols: 3, rows: 2, image: 60, rotation: 180, rtl_columns: false },
 ];
 
 pub fn model(vid: u16, pid: u16) -> Option<&'static Model> {
@@ -28,6 +32,37 @@ pub fn model(vid: u16, pid: u16) -> Option<&'static Model> {
 }
 
 const PACKET: usize = 512;
+
+/// Logical key (row-major as seen upright) -> hardware slot.
+pub fn slot_for(logical: usize, cols: usize, rows: usize, rtl_columns: bool) -> usize {
+    if !rtl_columns {
+        return logical;
+    }
+    let (r, c) = (logical / cols, logical % cols);
+    (cols - 1 - c) * rows + r
+}
+
+pub fn logical_for(slot: usize, cols: usize, rows: usize, rtl_columns: bool) -> usize {
+    if !rtl_columns {
+        return slot;
+    }
+    let (col_from_right, r) = (slot / rows, slot % rows);
+    r * cols + (cols - 1 - col_from_right)
+}
+
+fn rotate(img: &RgbImage, deg: u16) -> RgbImage {
+    match deg % 360 {
+        90 => imageops::rotate90(img),
+        180 => imageops::rotate180(img),
+        270 => imageops::rotate270(img),
+        _ => img.clone(),
+    }
+}
+
+/// Developer overrides for bring-up on new models: OPENDECK_ROT=0|90|180|270, OPENDECK_SIZE=<px>.
+fn env_num(name: &str) -> Option<u32> {
+    std::env::var(name).ok()?.parse().ok()
+}
 
 /// `CRT\0\0` + 3-letter command + arguments, padded to one report (report id 0 prepended).
 pub fn command(cmd: &[u8; 3], args: &[u8]) -> Vec<u8> {
@@ -57,19 +92,27 @@ pub fn data_packets(data: &[u8]) -> Vec<Vec<u8>> {
         .collect()
 }
 
-/// Input report: byte 9 = 1-based key, byte 10 = pressed flag.
-pub fn parse_input(buf: &[u8], keys: usize) -> Option<(usize, bool)> {
-    if buf.len() < 11 {
+/// Input report: starts with "ACK", byte 9 = 1-based hardware slot.
+/// Protocol v1 devices (e.g. HSV293S) report presses only, never releases.
+/// Returns the 0-based hardware slot.
+pub fn parse_input(buf: &[u8], slots: usize) -> Option<usize> {
+    if buf.len() < 10 || &buf[..3] != b"ACK" {
         return None;
     }
     let k = buf[9] as usize;
-    (1..=keys).contains(&k).then(|| (k - 1, buf[10] != 0))
+    (1..=slots).contains(&k).then(|| k - 1)
 }
 
 pub struct MiraboxDeck {
     dev: HidDevice,
     info: DeviceInfo,
     state: Vec<bool>,
+    cols: usize,
+    rows: usize,
+    rotation: u16,
+    rtl: bool,
+    /// v1 devices send no release event: report a release on the next read.
+    release_pending: bool,
 }
 
 impl MiraboxDeck {
@@ -81,10 +124,11 @@ impl MiraboxDeck {
             keys,
             cols: m.cols,
             rows: m.rows,
-            image_size: m.image,
+            image_size: env_num("OPENDECK_SIZE").unwrap_or(m.image),
             experimental: true,
         };
-        let d = Self { dev, info, state: vec![false; keys] };
+        let rotation = env_num("OPENDECK_ROT").map(|r| r as u16).unwrap_or(m.rotation);
+        let d = Self { dev, info, state: vec![false; keys], cols: m.cols, rows: m.rows, rotation, rtl: m.rtl_columns, release_pending: false };
         let _ = d.dev.write(&command(b"DIS", &[]));
         d
     }
@@ -100,12 +144,18 @@ impl Deck for MiraboxDeck {
     }
     fn set_key_image(&mut self, key: usize, img: &RgbImage) -> Result<()> {
         let s = self.info.image_size;
-        let img = imageops::rotate180(&imageops::resize(img, s, s, imageops::FilterType::Triangle));
+        let img = rotate(&imageops::resize(img, s, s, imageops::FilterType::Triangle), self.rotation);
         let jpeg = crate::render::encode_jpeg(&img, 90)?;
-        self.dev.write(&image_header(key as u8 + 1, jpeg.len()))?;
+        let slot = slot_for(key, self.cols, self.rows, self.rtl);
+        self.dev.write(&image_header(slot as u8 + 1, jpeg.len()))?;
         for p in data_packets(&jpeg) {
             self.dev.write(&p)?;
         }
+        Ok(())
+    }
+    fn clear(&mut self) -> Result<()> {
+        // CLE with key 0xFF = all keys (protocol v1: no STP needed).
+        self.dev.write(&command(b"CLE", &[0, 0, 0, 0xff]))?;
         Ok(())
     }
     fn flush(&mut self) -> Result<()> {
@@ -113,13 +163,21 @@ impl Deck for MiraboxDeck {
         Ok(())
     }
     fn read_keys(&mut self, timeout_ms: i32) -> Result<Option<Vec<bool>>> {
-        let mut buf = [0u8; 64];
+        if self.release_pending {
+            self.release_pending = false;
+            self.state.iter_mut().for_each(|k| *k = false);
+            return Ok(Some(self.state.clone()));
+        }
+        let mut buf = [0u8; 512];
         let n = self.dev.read_timeout(&mut buf, timeout_ms)?;
         if n == 0 {
             return Ok(None);
         }
-        if let Some((k, down)) = parse_input(&buf[..n], self.info.keys) {
-            self.state[k] = down;
+        // The 15 visible keys come from slots 0..15; slots 15..18 are the side-strip buttons (not mapped yet).
+        if let Some(slot) = parse_input(&buf[..n], self.info.keys) {
+            let k = logical_for(slot, self.cols, self.rows, self.rtl);
+            self.state[k] = true;
+            self.release_pending = true;
             return Ok(Some(self.state.clone()));
         }
         Ok(None)
@@ -145,12 +203,26 @@ mod tests {
         assert_eq!(data_packets(&vec![1u8; 1100]).len(), 3);
     }
     #[test]
+    fn column_mapping_matches_photo() {
+        // HSV293S: label 13 (slot 12) is top-left, label 1 (slot 0) top-right, 3 bottom-right.
+        assert_eq!(slot_for(0, 5, 3, true), 12);
+        assert_eq!(slot_for(4, 5, 3, true), 0);
+        assert_eq!(slot_for(14, 5, 3, true), 2);
+        for i in 0..15 {
+            assert_eq!(logical_for(slot_for(i, 5, 3, true), 5, 3, true), i);
+        }
+        assert_eq!(slot_for(7, 5, 3, false), 7);
+    }
+    #[test]
     fn input() {
         let mut b = [0u8; 16];
+        b[..3].copy_from_slice(b"ACK");
         b[9] = 3;
-        b[10] = 1;
-        assert_eq!(parse_input(&b, 6), Some((2, true)));
-        b[9] = 9;
-        assert_eq!(parse_input(&b, 6), None);
+        assert_eq!(parse_input(&b, 15), Some(2));
+        b[9] = 16; // side-strip slot, outside the 15 visible keys
+        assert_eq!(parse_input(&b, 15), None);
+        b[9] = 3;
+        b[0] = 0; // missing ACK prefix
+        assert_eq!(parse_input(&b, 15), None);
     }
 }

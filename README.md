@@ -20,7 +20,8 @@ Stream Deck 호환 장치(Elgato, Mirabox 등)를 쓰는 오픈소스 컨트롤�
 | 기기 | 상태 |
 |---|---|
 | Elgato Stream Deck V2 / MK.2 / XL / XL V2 | 구현 (패킷 인코딩 단위 테스트만. 개발자에게 Elgato 기기가 없어 실기기 검증 불가) |
-| Mirabox / Ajazz 계열 (HSV293S, N3) | **실험적**: 커뮤니티 문서 기반, USB ID·키 순서 미검증 (`core/src/device/mirabox.rs`의 `MODELS` 수정) |
+| Mirabox HSV293S (`5548:6670`) | **실기기 검증됨** (아래 표). 입력은 눌림 이벤트만 |
+| Mirabox N3 등 그 외 Mirabox/Ajazz | 실험적: USB ID·키 순서 미검증 (`core/src/device/mirabox.rs`의 `MODELS`) |
 | Ulanzi (D200 등) | 미구현 (프로토콜 다름, 드라이버 추가 필요) |
 | Elgato Original(v1)/Mini/Plus/Neo/Pedal | 미구현 |
 
@@ -34,6 +35,22 @@ cargo run --bin opendeckd -- --test-pattern 5548:6670   # 3) 모든 키에 번�
 목록에 있는데 driver가 `-`이면 `core/src/device/mirabox.rs`의 `MODELS`에 ID·키 배열·이미지 크기를 추가합니다.
 Linux는 udev 규칙(hidraw 권한), macOS는 입력 모니터링 권한이 필요할 수 있습니다.
 **결과(1~3번 출력과 화면 모습)를 알려주시면 드라이버를 실제 기기에 맞게 고칩니다.**
+
+## Mirabox HSV293S (5548:6670) 검증 현황
+| 항목 | 결과 |
+|---|---|
+| 키 15개(5x3) 이미지 표시 | 확인 (Orange Pi 4 Pro, libusb) |
+| 이미지 형식 | 85x85 JPEG, 회전 270° (= Rot90 + 상하좌우 반전) |
+| 키 번호 | 하드웨어 슬롯은 열이 오른쪽→왼쪽, 위→아래. 슬롯 12가 왼쪽 위, 0이 오른쪽 위 |
+| 입력 형식 | `ACK`(41 43 4b)로 시작, 9번 바이트가 1부터 시작하는 슬롯. v1은 눌림만 보고하고 뗌 이벤트 없음 |
+| 오른쪽 세로 띠(슬롯 15~17 버튼, 보조 화면) | 미지원 |
+| 키 입력 수신 | 확인. 단, Orange Pi 4 Pro의 **일부 USB 포트(허브 경유)에서는** 키를 누르면 IN 읽기가 `Io` 오류 후 장치가 재열거됨. 다른 포트에서는 정상 |
+| 호스트 end-to-end (장치 인식 → 키 입력 → 동작 실행 → 페이지 전환 → 화면 갱신) | 확인 (15키 위치 전부, 한글 라벨 키 포함) |
+| 한글 라벨 | 내장 폰트(NanumGothic, OFL)로 렌더링. 시스템 폰트가 없어도 동작 |
+
+Linux 커널에 `CONFIG_HIDRAW`가 없으면 hidapi 기본 백엔드가 장치를 못 봅니다. 이 프로젝트는 Linux에서 libusb 백엔드를 쓰며, `packaging/linux/99-opendeckos.rules` udev 규칙이 필요합니다.
+
+프로토콜은 [opendeck-akp153](https://github.com/4ndv/opendeck-akp153)과 `mirajazz`(MPL-2.0)의 공개 소스를 참고해 직접 구현했습니다.
 
 ## 실행
 ```sh

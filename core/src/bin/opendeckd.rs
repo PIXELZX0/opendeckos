@@ -20,7 +20,7 @@ mod tools {
 
     pub fn list_hid() -> Result<()> {
         let api = hidapi::HidApi::new()?;
-        println!("{:<10} {:<28} {:<10} {:<6} {}", "VID:PID", "product", "usage", "iface", "driver");
+        println!("{:<10} {:<28} {:<6} {}", "VID:PID", "product", "iface", "driver");
         for d in api.device_list() {
             let driver = if device::elgato::model(d.vendor_id(), d.product_id()).is_some() {
                 "elgato"
@@ -30,10 +30,10 @@ mod tools {
                 "-"
             };
             println!(
-                "{:04x}:{:04x}  {:<28} {:04x}:{:04x}  {:<6} {}  [{}]",
+                "{:04x}:{:04x}  {:<28} {:<6} {}  [{}]",
                 d.vendor_id(), d.product_id(),
                 d.product_string().unwrap_or("?"),
-                d.usage_page(), d.usage(), d.interface_number(), driver,
+                d.interface_number(), driver,
                 d.manufacturer_string().unwrap_or("?")
             );
         }
@@ -49,10 +49,18 @@ mod tools {
     /// Print raw input reports so the key->byte mapping can be verified.
     pub fn probe(id: &str) -> Result<()> {
         let dev = open_raw(id)?;
+        // Some models only report keys after the wake command.
+        let _ = dev.write(&device::mirabox::command(b"DIS", &[]));
         println!("Press keys on the device (Ctrl+C to quit). Raw input reports:");
-        let mut buf = [0u8; 128];
+        let mut buf = [0u8; 512];
         loop {
-            let n = dev.read_timeout(&mut buf, 500)?;
+            let n = match dev.read_timeout(&mut buf, 500) {
+                Ok(n) => n,
+                Err(e) => {
+                    eprintln!("read error: {e} ({e:?})");
+                    return Err(e.into());
+                }
+            };
             if n > 0 {
                 let hex: Vec<String> = buf[..n].iter().map(|b| format!("{b:02x}")).collect();
                 println!("[{n:3}] {}", hex.join(" "));
@@ -69,6 +77,7 @@ mod tools {
         let (n, size) = (deck.info().keys, deck.info().image_size);
         println!("{} {}: {n} keys, {size}px images", deck.info().vendor, deck.info().name);
         deck.set_brightness(70)?;
+        deck.clear()?;
         for i in 0..n {
             let c = [[200, 60, 60], [60, 160, 60], [60, 90, 200], [180, 140, 40]][i % 4];
             let cfg = KeyCfg { index: i, label: format!("{}", i + 1), color: c, icon: None, action: Action::None };
