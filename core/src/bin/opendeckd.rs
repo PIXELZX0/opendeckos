@@ -62,9 +62,9 @@ mod tools {
             if let Some(m) = device::mirabox::model(v, p) {
                 let _ = dev.write(&device::mirabox::command(b"DIS", &[], m.packet()));
             }
-            let au05 = device::au05::matches(v, p, info.usage_page());
-            if au05 {
-                for r in device::au05::init() {
+            let au05 = device::au05::matches(v, p, info.usage_page()).then(device::au05::key).flatten();
+            if let Some(k) = au05 {
+                for r in device::au05::init(&k) {
                     println!("{tag}: AU05 init -> {:?}", dev.write(&r));
                     std::thread::sleep(std::time::Duration::from_millis(100));
                 }
@@ -73,14 +73,14 @@ mod tools {
                 let mut buf = [0u8; 1024];
                 let mut beat = std::time::Instant::now();
                 loop {
-                    if au05 && beat.elapsed() > std::time::Duration::from_secs(1) {
+                    if let Some(k) = au05.filter(|_| beat.elapsed() > std::time::Duration::from_secs(1)) {
                         beat = std::time::Instant::now();
-                        let _ = dev.write(&device::au05::heartbeat());
+                        let _ = dev.write(&device::au05::heartbeat(&k));
                     }
                     match dev.read_timeout(&mut buf, 500) {
                         Ok(0) => {}
                         Ok(n) => {
-                            let plain = if au05 { device::au05::decode(&buf[..n]) } else { None };
+                            let plain = au05.and_then(|k| device::au05::decode(&k, &buf[..n]));
                             let shown = plain.as_deref().unwrap_or(&buf[..n]);
                             let hex: Vec<String> = shown.iter().map(|b| format!("{b:02x}")).collect();
                             println!("{tag} [{n:3}] {}", hex.join(" "));

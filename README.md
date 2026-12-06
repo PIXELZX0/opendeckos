@@ -25,7 +25,7 @@ Stream Deck 호환 장치(Elgato, Mirabox 등)를 쓰는 오픈소스 컨트롤�
 | Ajazz AKP03/E/R (+rev2), Mirabox N3/N3EN | 실험적: 표시 키 6 + 일반 버튼 3 + 다이얼 3 |
 | Ajazz AKP05/E/E Pro/CN Pro, Mirabox N4/N4E/N4 Pro, VSDInside N4, Soomfon CN003, Redragon SS552, Mars Gaming MSD-Pro, Streonor S10 Pro | 실험적: 표시 키 10(5x2) + 다이얼 4. 다이얼 화면·터치바 표시는 아직 없음(터치 구간은 다이얼 누름으로 동작) |
 | Ulanzi D200 (`2207:0019`) | 실험적: 13키(5x3, 오른쪽 아래 2칸은 시계 창). 페이지를 ZIP으로 통째 전송 |
-| Ulanzi AU05 Vibe Key (`fff1:00dd`) | **실기기 검증됨** (macOS): 키 3 + 노브(왼쪽·누름·오른쪽). 프로필은 `cols 3 · rows 1 · strip 3`. Ulanzi Studio와 동시에 쓰지 마세요(둘 다 키를 받음). OpenDeckOS를 끄면 1초 안에 기기 자체 단축키로 돌아갑니다 |
+| Ulanzi AU05 Vibe Key (`fff1:00dd`) | **실기기 검증됨** (macOS): 키 3 + 노브(왼쪽·누름·오른쪽). 프로필은 `cols 3 · rows 1 · strip 3`. Ulanzi Studio와 동시에 쓰지 마세요(둘 다 키를 받음). OpenDeckOS를 끄면 1초 안에 기기 자체 단축키로 돌아갑니다. 통신 암호 키는 소스에 없고, 연결할 때 설치된 Ulanzi Studio에서 찾아 검증합니다(또는 `OPENDECK_AU05_KEY`) |
 | Elgato Original(v1)/Mini/Plus/Neo/Pedal | 미구현 |
 
 ## Mirabox 연결 확인 절차

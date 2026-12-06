@@ -54,8 +54,9 @@ pub fn open(api: &hidapi::HidApi, d: &hidapi::DeviceInfo) -> Option<Box<dyn Deck
         return Some(Box::new(mirabox::MiraboxDeck::new(dev, m)));
     }
     if au05::matches(d.vendor_id(), d.product_id(), d.usage_page()) {
+        let key = au05::key()?;
         let dev = d.open_device(api).ok()?;
-        return Some(Box::new(au05::Au05Deck::new(dev)));
+        return Some(Box::new(au05::Au05Deck::new(dev, key)));
     }
     if ulanzi::matches(d.vendor_id(), d.product_id(), d.interface_number(), d.usage_page()) {
         let dev = d.open_device(api).ok()?;
