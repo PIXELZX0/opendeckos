@@ -7,7 +7,7 @@ options:
 # Set your Apple team here (or in Xcode) for signing; Xcode Cloud uses the team of the App Store Connect app.
 settings:
   base:
-    DEVELOPMENT_TEAM: ""
+    DEVELOPMENT_TEAM: 77ZHH246D9
     CODE_SIGN_STYLE: Automatic
     MARKETING_VERSION: "0.1.0"
     CURRENT_PROJECT_VERSION: "1"

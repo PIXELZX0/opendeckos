@@ -1,0 +1,9 @@
+{
+  "id" : "23caf7e4-14a0-4b36-ae5b-9c61f7600a93",
+  "targets" : [
+    {
+      "id" : "7bfa17d5-2daa-44cf-81cd-49444c63a9b5",
+      "name" : "OpenDeckOS"
+    }
+  ]
+}
