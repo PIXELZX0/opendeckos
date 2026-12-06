@@ -1,9 +1,9 @@
 #!/bin/sh
-# Build OpenDeckOS.app (release) with its icon: scripts/bundle-macos.sh  ->  target/release/OpenDeckOS.app
+# Build "OpenDeck OS.app" (release) with its icon: scripts/bundle-macos.sh  ->  target/release/OpenDeck OS.app
 set -e
 cd "$(dirname "$0")/.."
 cargo build --release -p opendeckos
-APP=target/release/OpenDeckOS.app
+APP="target/release/OpenDeck OS.app"
 rm -rf "$APP" && mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp target/release/opendeckos "$APP/Contents/MacOS/OpenDeckOS"
 SET=$(mktemp -d)/icon.iconset && mkdir -p "$SET"
@@ -18,7 +18,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-  <key>CFBundleName</key><string>OpenDeckOS</string>
+  <key>CFBundleName</key><string>OpenDeck OS</string>
+  <key>CFBundleDisplayName</key><string>OpenDeck OS</string>
   <key>CFBundleIdentifier</key><string>io.opendeckos.app</string>
   <key>CFBundleExecutable</key><string>OpenDeckOS</string>
   <key>CFBundleIconFile</key><string>OpenDeckOS</string>

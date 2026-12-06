@@ -1,7 +1,7 @@
 import Foundation
 import Observation
 
-/// WebSocket client for an OpenDeckOS host. Reconnects automatically.
+/// WebSocket client for an OpenDeck OS host. Reconnects automatically.
 @MainActor
 @Observable
 final class DeckClient {

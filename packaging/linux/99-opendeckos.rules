@@ -1,4 +1,4 @@
-# OpenDeckOS: let members of "plugdev" talk to supported decks via libusb.
+# OpenDeck OS: let members of "plugdev" talk to supported decks via libusb.
 # Mirabox HSV293S-class (VID 5548 / PID 6670). Add a line per supported model.
 SUBSYSTEM=="usb", ATTRS{idVendor}=="5548", ATTRS{idProduct}=="6670", GROUP="plugdev", MODE="0660"
 # Elgato Stream Deck family

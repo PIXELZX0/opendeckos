@@ -3,7 +3,7 @@ name = "opendeck-core"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
-description = "OpenDeckOS core: stream-deck style device drivers, profiles, actions and remote bridge"
+description = "OpenDeck OS core: stream-deck style device drivers, profiles, actions and remote bridge"
 
 [lib]
 name = "opendeck_core"

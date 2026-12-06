@@ -1,4 +1,4 @@
-//! OpenDeckOS core.
+//! OpenDeck OS core.
 pub mod actions;
 pub mod device;
 pub mod edit;

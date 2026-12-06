@@ -1,0 +1,561 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		39BE5D931741D0F2760453F6 /* DeckClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6DB40626F99EAE717956724A /* DeckClient.swift */; };
+		7A301B6ABC057EF8E151189F /* ProtocolTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D67F8A33F4F51B554DCFC770 /* ProtocolTests.swift */; };
+		AFC5E6BF15E4F908C0EB66F9 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 8CBEA519FAE36013E5124735 /* Assets.xcassets */; };
+		BB4ED10F262BF873FE3A5847 /* ConnectView.swift in Sources */ = {isa = PBXBuildFile; fileRef = EC3B7BF3BA92DF898F0613CA /* ConnectView.swift */; };
+		CB288339BBBB8B16E2B47A78 /* Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4CC86AECD3E0FDEA4036F74E /* Models.swift */; };
+		DFA8A6FA936F14B60649B4B5 /* OpenDeckOSApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 917659FE9631BB8C4A5201E8 /* OpenDeckOSApp.swift */; };
+		E7802078D4C66F784E48E457 /* DeckView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1CF355017CDAF45829B592C6 /* DeckView.swift */; };
+		EC18DF72CE1F78248C1FF70D /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 8CBEA519FAE36013E5124735 /* Assets.xcassets */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		308A86D9AA0855B94E98B7D9 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = D1576827076DD05BBE665087 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 6162E09AE7CDED305C188A23;
+			remoteInfo = OpenDeckOS;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXFileReference section */
+		1CF355017CDAF45829B592C6 /* DeckView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeckView.swift; sourceTree = "<group>"; };
+		3625B52265242E65DC66ECBD /* OpenDeckOS.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = OpenDeckOS.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		4CC86AECD3E0FDEA4036F74E /* Models.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Models.swift; sourceTree = "<group>"; };
+		67CF0E20984935A376F4F346 /* OpenDeckOS-macOS.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "OpenDeckOS-macOS.app"; sourceTree = BUILT_PRODUCTS_DIR; };
+		6DB40626F99EAE717956724A /* DeckClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeckClient.swift; sourceTree = "<group>"; };
+		87580495880146BFE843A32F /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
+		8CBEA519FAE36013E5124735 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		917659FE9631BB8C4A5201E8 /* OpenDeckOSApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OpenDeckOSApp.swift; sourceTree = "<group>"; };
+		D67F8A33F4F51B554DCFC770 /* ProtocolTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProtocolTests.swift; sourceTree = "<group>"; };
+		DA721F9FB9A1E3B66A1B17D6 /* OpenDeckOSTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = OpenDeckOSTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		EC3B7BF3BA92DF898F0613CA /* ConnectView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectView.swift; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXGroup section */
+		004DE991AC17832CC712BADB /* Tests */ = {
+			isa = PBXGroup;
+			children = (
+				D67F8A33F4F51B554DCFC770 /* ProtocolTests.swift */,
+			);
+			path = Tests;
+			sourceTree = "<group>";
+		};
+		031067F3413FC8793528135B /* OpenDeckOS */ = {
+			isa = PBXGroup;
+			children = (
+				EC3B7BF3BA92DF898F0613CA /* ConnectView.swift */,
+				6DB40626F99EAE717956724A /* DeckClient.swift */,
+				1CF355017CDAF45829B592C6 /* DeckView.swift */,
+				87580495880146BFE843A32F /* Info.plist */,
+				4CC86AECD3E0FDEA4036F74E /* Models.swift */,
+				917659FE9631BB8C4A5201E8 /* OpenDeckOSApp.swift */,
+			);
+			path = OpenDeckOS;
+			sourceTree = "<group>";
+		};
+		3B4F58B9CF530423C9DF1EE0 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				67CF0E20984935A376F4F346 /* OpenDeckOS-macOS.app */,
+				3625B52265242E65DC66ECBD /* OpenDeckOS.app */,
+				DA721F9FB9A1E3B66A1B17D6 /* OpenDeckOSTests.xctest */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		A3CD691AF66A75A604725438 = {
+			isa = PBXGroup;
+			children = (
+				8CBEA519FAE36013E5124735 /* Assets.xcassets */,
+				031067F3413FC8793528135B /* OpenDeckOS */,
+				004DE991AC17832CC712BADB /* Tests */,
+				3B4F58B9CF530423C9DF1EE0 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		6162E09AE7CDED305C188A23 /* OpenDeckOS */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 2465F4C0C9E19322A059D7D7 /* Build configuration list for PBXNativeTarget "OpenDeckOS" */;
+			buildPhases = (
+				DCDBE895BE3708EF41538635 /* Sources */,
+				4CEC9323B2EF4FF1B436C58D /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = OpenDeckOS;
+			packageProductDependencies = (
+			);
+			productName = OpenDeckOS;
+			productReference = 3625B52265242E65DC66ECBD /* OpenDeckOS.app */;
+			productType = "com.apple.product-type.application";
+		};
+		623EF8EB8119AFABE7F919DE /* OpenDeckOSTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 3FB3134476DF22277C549959 /* Build configuration list for PBXNativeTarget "OpenDeckOSTests" */;
+			buildPhases = (
+				BCF6F9C3A4AFD2B72A21E0F8 /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				463C7C2AB9EDE97D099E653D /* PBXTargetDependency */,
+			);
+			name = OpenDeckOSTests;
+			packageProductDependencies = (
+			);
+			productName = OpenDeckOSTests;
+			productReference = DA721F9FB9A1E3B66A1B17D6 /* OpenDeckOSTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+		FC8F42D7176526D4722B1B60 /* OpenDeckOS-macOS */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 8220F9F34ED79B0B977BCC63 /* Build configuration list for PBXNativeTarget "OpenDeckOS-macOS" */;
+			buildPhases = (
+				6AD4E28E7755B9412B6F3520 /* Sources */,
+				F97B3EC46160F6ACD0542F93 /* Resources */,
+				B28F8F925649BD71508BF760 /* Build Rust app (cargo) */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = "OpenDeckOS-macOS";
+			packageProductDependencies = (
+			);
+			productName = "OpenDeckOS-macOS";
+			productReference = 67CF0E20984935A376F4F346 /* OpenDeckOS-macOS.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		D1576827076DD05BBE665087 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 1430;
+				TargetAttributes = {
+					6162E09AE7CDED305C188A23 = {
+						DevelopmentTeam = "";
+						ProvisioningStyle = Automatic;
+					};
+					623EF8EB8119AFABE7F919DE = {
+						DevelopmentTeam = "";
+						ProvisioningStyle = Automatic;
+					};
+					FC8F42D7176526D4722B1B60 = {
+						DevelopmentTeam = "";
+						ProvisioningStyle = Automatic;
+					};
+				};
+			};
+			buildConfigurationList = 959092D5A3F828E92AEB73D3 /* Build configuration list for PBXProject "OpenDeckOS" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+			);
+			mainGroup = A3CD691AF66A75A604725438;
+			minimizedProjectReferenceProxies = 1;
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 3B4F58B9CF530423C9DF1EE0 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				6162E09AE7CDED305C188A23 /* OpenDeckOS */,
+				FC8F42D7176526D4722B1B60 /* OpenDeckOS-macOS */,
+				623EF8EB8119AFABE7F919DE /* OpenDeckOSTests */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		4CEC9323B2EF4FF1B436C58D /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				AFC5E6BF15E4F908C0EB66F9 /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		F97B3EC46160F6ACD0542F93 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				EC18DF72CE1F78248C1FF70D /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		B28F8F925649BD71508BF760 /* Build Rust app (cargo) */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Build Rust app (cargo)";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "\"$SRCROOT/../scripts/xcode-build-rust.sh\"";
+		};
+/* End PBXShellScriptBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		6AD4E28E7755B9412B6F3520 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		BCF6F9C3A4AFD2B72A21E0F8 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				7A301B6ABC057EF8E151189F /* ProtocolTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		DCDBE895BE3708EF41538635 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				BB4ED10F262BF873FE3A5847 /* ConnectView.swift in Sources */,
+				39BE5D931741D0F2760453F6 /* DeckClient.swift in Sources */,
+				E7802078D4C66F784E48E457 /* DeckView.swift in Sources */,
+				CB288339BBBB8B16E2B47A78 /* Models.swift in Sources */,
+				DFA8A6FA936F14B60649B4B5 /* OpenDeckOSApp.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		463C7C2AB9EDE97D099E653D /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 6162E09AE7CDED305C188A23 /* OpenDeckOS */;
+			targetProxy = 308A86D9AA0855B94E98B7D9 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		0556DF770CAED82648CCC344 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGN_STYLE = Automatic;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				DEVELOPMENT_TEAM = "";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MACOSX_DEPLOYMENT_TARGET = 12.0;
+				MARKETING_VERSION = 0.1.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+		19016990185B573D3CCE4407 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = OpenDeckOS/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = "OpenDeck OS";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Connects to an OpenDeck OS host on your local network.";
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = kr.opendeckos.remote;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 5.9;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		646043E02E296A800F5A1F19 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGN_STYLE = Automatic;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				DEVELOPMENT_TEAM = "";
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MACOSX_DEPLOYMENT_TARGET = 12.0;
+				MARKETING_VERSION = 0.1.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		97EC301BF89ACA4BF4A22B6C /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = kr.opendeckos.OpenDeckOSTests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/OpenDeckOS.app/OpenDeckOS";
+			};
+			name = Release;
+		};
+		B424B344D8535AF1148D0DA8 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = OpenDeckOS/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = "OpenDeck OS";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Connects to an OpenDeck OS host on your local network.";
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = kr.opendeckos.remote;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 5.9;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		B7537411B3EEC8AA5B2E8582 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = kr.opendeckos.OpenDeckOSTests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/OpenDeckOS.app/OpenDeckOS";
+			};
+			name = Debug;
+		};
+		D03FCA84AAE43270B9A26E2F /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ARCHS = "arm64 x86_64";
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				COMBINE_HIDPI_IMAGES = YES;
+				ENABLE_HARDENED_RUNTIME = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = "OpenDeck OS";
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
+				INFOPLIST_KEY_NSHumanReadableCopyright = "MIT License";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				ONLY_ACTIVE_ARCH = NO;
+				PRODUCT_BUNDLE_IDENTIFIER = kr.opendeckos.app;
+				PRODUCT_MODULE_NAME = OpenDeckOS_macOS;
+				PRODUCT_NAME = "OpenDeck OS";
+				SDKROOT = macosx;
+			};
+			name = Release;
+		};
+		D6CD6CCB69FAEB8E81A9FDAC /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ARCHS = "arm64 x86_64";
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				COMBINE_HIDPI_IMAGES = YES;
+				ENABLE_HARDENED_RUNTIME = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = "OpenDeck OS";
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
+				INFOPLIST_KEY_NSHumanReadableCopyright = "MIT License";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				ONLY_ACTIVE_ARCH = NO;
+				PRODUCT_BUNDLE_IDENTIFIER = kr.opendeckos.app;
+				PRODUCT_MODULE_NAME = OpenDeckOS_macOS;
+				PRODUCT_NAME = "OpenDeck OS";
+				SDKROOT = macosx;
+			};
+			name = Debug;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		2465F4C0C9E19322A059D7D7 /* Build configuration list for PBXNativeTarget "OpenDeckOS" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				19016990185B573D3CCE4407 /* Debug */,
+				B424B344D8535AF1148D0DA8 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		3FB3134476DF22277C549959 /* Build configuration list for PBXNativeTarget "OpenDeckOSTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				B7537411B3EEC8AA5B2E8582 /* Debug */,
+				97EC301BF89ACA4BF4A22B6C /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		8220F9F34ED79B0B977BCC63 /* Build configuration list for PBXNativeTarget "OpenDeckOS-macOS" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				D6CD6CCB69FAEB8E81A9FDAC /* Debug */,
+				D03FCA84AAE43270B9A26E2F /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		959092D5A3F828E92AEB73D3 /* Build configuration list for PBXProject "OpenDeckOS" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				646043E02E296A800F5A1F19 /* Debug */,
+				0556DF770CAED82648CCC344 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = D1576827076DD05BBE665087 /* Project object */;
+}

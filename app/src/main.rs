@@ -1,4 +1,5 @@
-//! OpenDeckOS desktop app (GPUI): drives attached decks, edits profiles natively,
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+//! OpenDeck OS desktop app (GPUI): drives attached decks, edits profiles natively,
 //! and serves the web/SwiftUI remote used by iPhone/iPad (GPUI has no iOS target).
 mod editor;
 mod text_input;
@@ -54,7 +55,11 @@ fn main() {
         let bounds = Bounds::centered(None, size(px(1280.), px(820.)), cx);
         let (host, remote, web, plugins_dir) = (host.clone(), remote.clone(), web.clone(), plugins_dir.clone());
         cx.open_window(
-            WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() },
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: Some(TitlebarOptions { title: Some("OpenDeck OS".into()), ..Default::default() }),
+                ..Default::default()
+            },
             move |_, cx| cx.new(|cx| editor::Editor::new(host, remote, web, plugins_dir, cx)),
         )
         .expect("window");
@@ -69,7 +74,7 @@ fn main() {
     drop(rt);
 }
 
-/// Show the OpenDeckOS icon in the Dock even when not run from the .app bundle.
+/// Show the OpenDeck OS icon in the Dock even when not run from the .app bundle.
 #[cfg(target_os = "macos")]
 fn set_dock_icon() {
     use objc2::{AllocAnyThread, MainThreadMarker};

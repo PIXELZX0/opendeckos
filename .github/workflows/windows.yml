@@ -1,0 +1,47 @@
+name: Windows build
+
+# Builds the Windows desktop app on every published release (and on demand)
+# and attaches OpenDeckOS-windows-x64.zip to the release.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo build --release -p opendeckos -p opendeck-core --bins
+      - name: Package
+        shell: pwsh
+        run: |
+          $out = "dist/OpenDeck OS"
+          New-Item -ItemType Directory -Force $out | Out-Null
+          Copy-Item target/release/opendeckos.exe "$out/OpenDeck OS.exe"
+          Copy-Item target/release/opendeckd.exe $out
+          Copy-Item README.md, NOTICE $out
+          Compress-Archive -Path $out -DestinationPath dist/OpenDeckOS-windows-x64.zip -Force
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OpenDeckOS-windows-x64
+          path: dist/OpenDeckOS-windows-x64.zip
+      - name: Attach to release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ github.event.release.tag_name }}" dist/OpenDeckOS-windows-x64.zip --clobber
+
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test -p opendeck-core

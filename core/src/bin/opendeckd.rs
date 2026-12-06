@@ -1,4 +1,4 @@
-//! Headless OpenDeckOS host: drives attached decks and serves the remote UI.
+//! Headless OpenDeck OS host: drives attached decks and serves the remote UI.
 use opendeck_core::{hardware, server, Host, Profile};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -216,7 +216,7 @@ diagnostics:
     let host = Arc::new(Host::new(profile, token.clone()).with_path(ppath));
     let ip = if lan { [0, 0, 0, 0] } else { [127, 0, 0, 1] };
     let bound = server::serve(host.clone(), (ip, port).into()).await?;
-    println!("OpenDeckOS host on port {}  (open http://127.0.0.1:{}/ )", bound.port(), bound.port());
+    println!("OpenDeck OS host on port {}  (open http://127.0.0.1:{}/ )", bound.port(), bound.port());
     println!("pairing token: {token}\nprofile editor: http://127.0.0.1:{}/editor?token={token}", bound.port());
     if !lan {
         println!("loopback only; use --lan to allow iPhone/iPad on your network");

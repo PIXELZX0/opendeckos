@@ -30,7 +30,7 @@ struct ConnectView: View {
                     }
                 }
             }
-            .navigationTitle("OpenDeckOS")
+            .navigationTitle("OpenDeck OS")
         }
     }
 }

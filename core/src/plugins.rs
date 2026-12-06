@@ -338,7 +338,7 @@ fn platform() -> &'static str {
 
 fn device_json(host: &Host) -> Value {
     let p = host.profile("");
-    json!({"id": DEVICE_ID, "name": "OpenDeckOS", "type": 0, "size": {"columns": p.cols, "rows": p.rows}})
+    json!({"id": DEVICE_ID, "name": "OpenDeck OS", "type": 0, "size": {"columns": p.cols, "rows": p.rows}})
 }
 
 /// The `-info` / `inInfo` JSON given to plugins and property inspectors.

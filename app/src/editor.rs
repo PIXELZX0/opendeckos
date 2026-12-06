@@ -248,6 +248,10 @@ pub struct Editor {
     faces: HashMap<usize, (String, Arc<Image>)>,
     /// Recording a shortcut for the selected Hotkey key: the next key press is captured here.
     recording: bool,
+    /// Right-click menu: key position and where it opened.
+    menu: Option<(usize, Point<Pixels>)>,
+    /// Key copied with the right-click menu.
+    clip: Option<KeyCfg>,
     rec_focus: FocusHandle,
     /// Built-in action glyphs for the action list and inspector.
     glyphs: HashMap<String, Option<Arc<Image>>>,
@@ -321,6 +325,8 @@ impl Editor {
             last_try: None,
             _subs: subs,
             recording: false,
+            menu: None,
+            clip: None,
             rec_focus: cx.focus_handle(),
         };
         ed.sync_inputs(cx);
@@ -646,6 +652,70 @@ impl Editor {
         }
     }
 
+    /// Right-click menu commands.
+    fn menu_cmd(&mut self, cmd: &str, cx: &mut Context<Self>) {
+        let Some((i, _)) = self.menu.take() else { return };
+        let key = self.draft.key(self.page, i).cloned();
+        if matches!(cmd, "copy" | "cut") {
+            self.clip = key;
+        }
+        match cmd {
+            "cut" | "delete" => self.draft.remove_key(self.page, i),
+            "paste" => {
+                if let Some(mut k) = self.clip.clone() {
+                    k.index = i;
+                    self.draft.set_key(self.page, k);
+                }
+            }
+            _ => {}
+        }
+        self.sel = Some(i);
+        self.sync_inputs(cx);
+        cx.notify();
+    }
+
+    fn context_menu(&mut self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let (i, pos) = self.menu?;
+        let has = self.draft.key(self.page, i).is_some();
+        let item = |id: &'static str, text: &'static str, on: bool, danger: bool, cx: &mut Context<Self>| {
+            div()
+                .id(id)
+                .px_3()
+                .py_1()
+                .rounded_sm()
+                .text_sm()
+                .text_color(rgb(if !on { MUTED } else if danger { DANGER } else { FG }))
+                .when(on, |d| d.cursor_pointer().hover(|s| s.bg(rgb(ACCENT)).text_color(rgb(FG))).on_click(cx.listener(move |this, _, _, cx| this.menu_cmd(id, cx))))
+                .child(text)
+        };
+        Some(deferred(
+            anchored().position(pos).snap_to_window().child(
+                div()
+                    .id("menu")
+                    .occlude()
+                    .min_w(px(160.))
+                    .p_1()
+                    .flex()
+                    .flex_col()
+                    .bg(rgb(PANEL))
+                    .border_1()
+                    .border_color(rgb(LINE))
+                    .rounded_md()
+                    .shadow_lg()
+                    .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                        this.menu = None;
+                        cx.notify();
+                    }))
+                    .child(item("copy", "Copy", has, false, cx))
+                    .child(item("cut", "Cut", has, false, cx))
+                    .child(item("paste", "Paste", self.clip.is_some(), false, cx))
+                    .child(div().my_1().h(px(1.)).bg(rgb(LINE)))
+                    .child(item("delete", "Delete", has, true, cx)),
+            ),
+        )
+        .with_priority(1))
+    }
+
     fn set_color(&mut self, c: [u8; 3], cx: &mut Context<Self>) {
         if let Some(k) = self.key_mut() {
             k.color = c;
@@ -806,7 +876,12 @@ impl Editor {
             .drag_over::<DragKey>(|s, _, _, _| s.border_color(rgb(ACCENT)))
             .on_drop(cx.listener(move |this, d: &DragAction, _, cx| this.assign(i, d, cx)))
             .on_drop(cx.listener(move |this, d: &DragKey, _, cx| this.move_key(d.index, i, cx)))
-            .on_click(cx.listener(move |this, _, _, cx| this.select_key(page, Some(i), cx)));
+            .on_click(cx.listener(move |this, _, _, cx| this.select_key(page, Some(i), cx)))
+            .on_mouse_down(MouseButton::Right, cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                this.select_key(page, Some(i), cx);
+                this.menu = Some((i, e.position));
+                cx.notify();
+            }));
         if let Some(face) = face {
             d = d
                 .on_drag(DragKey { index: i, name }, |d: &DragKey, _, _, cx| cx.new(|_| d.clone()))
@@ -1206,7 +1281,7 @@ impl Editor {
             },
             a => {
                 let (n, g) = Kind::of(a).builtin().unwrap_or(("No action", "·"));
-                (n.to_string(), "OpenDeckOS".to_string(), self.glyph_img(Kind::of(a)), g, None)
+                (n.to_string(), "OpenDeck OS".to_string(), self.glyph_img(Kind::of(a)), g, None)
             }
         };
 
@@ -1367,5 +1442,6 @@ impl Render for Editor {
                     .child(self.sidebar(cx)),
             )
             .child(div().px_4().py_1().flex_none().bg(rgb(HEADER)).border_t_1().border_color(rgb(LINE)).text_xs().text_color(rgb(MUTED)).child(self.remote.clone()))
+            .children(self.context_menu(cx))
     }
 }

@@ -1,4 +1,4 @@
-OpenDeckOS bundles or adapts third-party material:
+OpenDeck OS bundles or adapts third-party material:
 
 - app/src/text_input.rs is adapted from the `input.rs` example of the `gpui` crate
   (Copyright Zed Industries, Inc.), licensed under the Apache License 2.0.
