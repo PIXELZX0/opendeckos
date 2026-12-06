@@ -8,7 +8,7 @@ Stream Deck 호환 장치(Elgato, Mirabox 등)를 쓰는 오픈소스 컨트롤�
 | `core/` | Rust 코어: 기기 드라이버, 프로필, 액션, WebSocket 브리지, `opendeckd` 헤드리스 호스트 |
 | `ui/` | 웹 원격 덱(`index.html`)과 프로필 편집기(`editor.html`) |
 | `ios/` | SwiftUI 네이티브 클라이언트 (iPhone/iPad 원격 덱, XcodeGen) |
-| `app/` | GPUI 데스크톱 앱 (macOS/Windows): 가상 덱 창 + 장치 구동 + 원격 서버 내장 |
+| `app/` | GPUI 데스크톱 앱 (macOS/Windows/Linux): 네이티브 프로필 편집기(페이지·검색·키 편집) + 장치 구동 + 원격 서버 내장 |
 
 ## 플랫폼 동작 방식
 - **macOS / Windows**: GPUI 앱이 USB HID로 덱을 직접 구동하고 가상 덱 창도 제공.
@@ -43,7 +43,7 @@ Linux는 udev 규칙(hidraw 권한), macOS는 입력 모니터링 권한이 필�
 | 이미지 형식 | 85x85 JPEG, 회전 270° (= Rot90 + 상하좌우 반전) |
 | 키 번호 | 하드웨어 슬롯은 열이 오른쪽→왼쪽, 위→아래. 슬롯 12가 왼쪽 위, 0이 오른쪽 위 |
 | 입력 형식 | `ACK`(41 43 4b)로 시작, 9번 바이트가 1부터 시작하는 슬롯. v1은 눌림만 보고하고 뗌 이벤트 없음 |
-| 오른쪽 세로 띠(슬롯 15~17 버튼, 보조 화면) | 미지원 |
+| 오른쪽 세로 띠(슬롯 15~17) | 이미지 표시 확인. 프로필의 `strip: 3`으로 켜면 격자 뒤의 추가 키 `15~17`로 동작 (입력은 확인 전) |
 | 키 입력 수신 | 확인. 단, Orange Pi 4 Pro의 **일부 USB 포트(허브 경유)에서는** 키를 누르면 IN 읽기가 `Io` 오류 후 장치가 재열거됨. 다른 포트에서는 정상 |
 | 호스트 end-to-end (장치 인식 → 키 입력 → 동작 실행 → 페이지 전환 → 화면 갱신) | 확인 (15키 위치 전부, 한글 라벨 키 포함) |
 | 한글 라벨 | 내장 폰트(NanumGothic, OFL)로 렌더링. 시스템 폰트가 없어도 동작 |
@@ -60,7 +60,7 @@ cargo run --bin opendeckd -- --lan      # iPhone/iPad 접속 허용 (토큰 필�
 cd ios && xcodegen && open OpenDeckOS.xcodeproj   # iOS/iPadOS (macOS + Xcode 15+ 필요)
 cargo run -p opendeckos                 # GPUI 데스크톱 앱 (OPENDECK_LAN=1 로 iPhone/iPad 허용)
 ```
-프로필: `~/.opendeckos/profile.json` (액션: `open_url`, `hotkey`, `run`, `page`) · 편집기: `http://127.0.0.1:7878/editor?token=…` (앱의 "Edit profile…" 버튼). 페어링 토큰: `~/.opendeckos/token`.
+프로필: `~/.opendeckos/profile.json` (액션: `open_url`, `hotkey`, `run`, `page`, `next_page`, `prev_page`; `strip`: 세로 띠 키 개수) · 편집기: `http://127.0.0.1:7878/editor?token=…` (앱의 "Edit profile…" 버튼). 페어링 토큰: `~/.opendeckos/token`.
 
 ## 보안
 - 기본은 루프백만 수신. `--lan`일 때도 토큰 없으면 WebSocket 거부.
@@ -74,3 +74,13 @@ cargo run -p opendeckos                 # GPUI 데스크톱 앱 (OPENDECK_LAN=1 
 - 다이얼/터치스트립, 플러그인 등은 [로드맵](docs/ROADMAP.md) 참고.
 - `app/`(GPUI)은 아직 **컴파일 검증 전**: 이 환경에서 gpui의 하위 의존성 `xattr`가 빌드 실패. macOS/Windows에서 확인 필요. 로드맵: `docs/ROADMAP.md`.
 - `ios/`는 Swift 툴체인이 없는 Linux에서 작성해 **컴파일·실행 검증을 못 함**. Xcode에서 첫 빌드 시 오류가 날 수 있음.
+
+## 편집기 (GPUI)
+`cargo run -p opendeckos` 로 열립니다. 왼쪽에서 페이지 추가/삭제/순서 변경/이름 변경, 위쪽 검색창으로 **모든 페이지의 라벨·동작·페이지명 검색** 후 클릭하면 해당 키로 이동합니다.
+가운데 격자에서 키를 선택하면 오른쪽에서 라벨(한글 IME 입력 지원)·색·아이콘·동작을 편집합니다. **Save**를 눌러야 장치에 반영되고 검증 오류는 상단에 표시됩니다.
+페이지 삭제·이동 시 다른 키의 "페이지 이동" 링크는 같은 페이지를 가리키도록 자동 보정됩니다.
+
+## 개발 메모: 메모리가 적은 PC에서 빌드
+GPUI 앱(`-p opendeckos`)은 의존성이 매우 커서 RAM 12GB급 보드에서 컴파일 중 메모리가 바닥날 수 있습니다
+(실제로 OOM killer가 같은 세션의 다른 프로그램을 종료한 적이 있음). 이럴 땐 `scripts/lowmem-cargo.sh build -p opendeckos`를 쓰세요
+(병렬 2개, 빌드가 OOM 1순위 희생자). 코어(`cargo test`)는 가볍습니다.

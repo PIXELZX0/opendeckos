@@ -5,6 +5,8 @@ use crate::profile::Action;
 pub enum Outcome {
     Done,
     SwitchPage(usize),
+    NextPage,
+    PrevPage,
 }
 
 /// Only these schemes may be opened from a deck key.
@@ -37,6 +39,8 @@ pub fn run(action: &Action) -> anyhow::Result<Outcome> {
             Ok(Outcome::Done)
         }
         Action::Page { page } => Ok(Outcome::SwitchPage(*page)),
+        Action::NextPage => Ok(Outcome::NextPage),
+        Action::PrevPage => Ok(Outcome::PrevPage),
         Action::None => Ok(Outcome::Done),
     }
 }

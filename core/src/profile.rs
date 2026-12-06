@@ -11,6 +11,9 @@ pub enum Action {
     Hotkey { keys: String },
     /// Switch to another page (0-based).
     Page { page: usize },
+    /// Go to the next / previous page (wraps around).
+    NextPage,
+    PrevPage,
     None,
 }
 
@@ -44,6 +47,9 @@ pub struct Profile {
     pub cols: usize,
     pub rows: usize,
     pub brightness: u8,
+    /// Extra keys in the side strip (Mirabox HSV293S: 3). Indices follow the grid: cols*rows + n.
+    #[serde(default)]
+    pub strip: usize,
     pub pages: Vec<Page>,
 }
 
@@ -55,6 +61,7 @@ impl Default for Profile {
             cols: 5,
             rows: 3,
             brightness: 70,
+            strip: 0,
             pages: vec![
                 Page {
                     name: "Home".into(),
@@ -78,6 +85,9 @@ impl Profile {
     pub fn validate(&self) -> Result<(), String> {
         if !(1..=8).contains(&self.cols) || !(1..=8).contains(&self.rows) {
             return Err("cols/rows must be 1..=8".into());
+        }
+        if self.strip > 8 {
+            return Err("strip must be 0..=8".into());
         }
         if self.brightness > 100 {
             return Err("brightness must be 0..=100".into());

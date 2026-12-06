@@ -14,6 +14,8 @@ pub struct Model {
     pub name: &'static str,
     pub cols: usize,
     pub rows: usize,
+    /// Extra keys after the grid (side strip), addressed by hardware slot = grid_keys + n.
+    pub extras: usize,
     pub image: u32,
     /// Clockwise degrees applied to the picture before sending (0/90/180/270).
     pub rotation: u16,
@@ -23,8 +25,8 @@ pub struct Model {
 
 /// Unverified USB IDs — add your device here after checking `opendeckd --list-hid`.
 pub const MODELS: &[Model] = &[
-    Model { vid: 0x5548, pid: 0x6670, name: "Mirabox HSV293S", cols: 5, rows: 3, image: 85, rotation: 270, rtl_columns: true },
-    Model { vid: 0x5548, pid: 0x6603, name: "Mirabox N3", cols: 3, rows: 2, image: 60, rotation: 180, rtl_columns: false },
+    Model { vid: 0x5548, pid: 0x6670, name: "Mirabox HSV293S", cols: 5, rows: 3, extras: 3, image: 85, rotation: 270, rtl_columns: true },
+    Model { vid: 0x5548, pid: 0x6603, name: "Mirabox N3", cols: 3, rows: 2, extras: 0, image: 60, rotation: 180, rtl_columns: false },
 ];
 
 pub fn model(vid: u16, pid: u16) -> Option<&'static Model> {
@@ -35,15 +37,15 @@ const PACKET: usize = 512;
 
 /// Logical key (row-major as seen upright) -> hardware slot.
 pub fn slot_for(logical: usize, cols: usize, rows: usize, rtl_columns: bool) -> usize {
-    if !rtl_columns {
-        return logical;
+    if !rtl_columns || logical >= cols * rows {
+        return logical; // extras (side strip) are addressed directly
     }
     let (r, c) = (logical / cols, logical % cols);
     (cols - 1 - c) * rows + r
 }
 
 pub fn logical_for(slot: usize, cols: usize, rows: usize, rtl_columns: bool) -> usize {
-    if !rtl_columns {
+    if !rtl_columns || slot >= cols * rows {
         return slot;
     }
     let (col_from_right, r) = (slot / rows, slot % rows);
@@ -117,11 +119,12 @@ pub struct MiraboxDeck {
 
 impl MiraboxDeck {
     pub fn new(dev: HidDevice, m: &Model) -> Self {
-        let keys = m.cols * m.rows;
+        let keys = m.cols * m.rows + m.extras;
         let info = DeviceInfo {
             vendor: "Mirabox",
             name: m.name.into(),
             keys,
+            grid_keys: m.cols * m.rows,
             cols: m.cols,
             rows: m.rows,
             image_size: env_num("OPENDECK_SIZE").unwrap_or(m.image),
@@ -153,6 +156,15 @@ impl Deck for MiraboxDeck {
         }
         Ok(())
     }
+    fn set_raw_slot_image(&mut self, slot: usize, img: &RgbImage, size: u32, rotation: u16) -> Result<()> {
+        let img = rotate(&imageops::resize(img, size, size, imageops::FilterType::Triangle), rotation);
+        let jpeg = crate::render::encode_jpeg(&img, 90)?;
+        self.dev.write(&image_header(slot as u8 + 1, jpeg.len()))?;
+        for p in data_packets(&jpeg) {
+            self.dev.write(&p)?;
+        }
+        Ok(())
+    }
     fn clear(&mut self) -> Result<()> {
         // CLE with key 0xFF = all keys (protocol v1: no STP needed).
         self.dev.write(&command(b"CLE", &[0, 0, 0, 0xff]))?;
@@ -173,7 +185,6 @@ impl Deck for MiraboxDeck {
         if n == 0 {
             return Ok(None);
         }
-        // The 15 visible keys come from slots 0..15; slots 15..18 are the side-strip buttons (not mapped yet).
         if let Some(slot) = parse_input(&buf[..n], self.info.keys) {
             let k = logical_for(slot, self.cols, self.rows, self.rtl);
             self.state[k] = true;
@@ -212,6 +223,9 @@ mod tests {
             assert_eq!(logical_for(slot_for(i, 5, 3, true), 5, 3, true), i);
         }
         assert_eq!(slot_for(7, 5, 3, false), 7);
+        // side strip (extras) is identity-mapped
+        assert_eq!(slot_for(15, 5, 3, true), 15);
+        assert_eq!(logical_for(17, 5, 3, true), 17);
     }
     #[test]
     fn input() {
@@ -219,8 +233,10 @@ mod tests {
         b[..3].copy_from_slice(b"ACK");
         b[9] = 3;
         assert_eq!(parse_input(&b, 15), Some(2));
-        b[9] = 16; // side-strip slot, outside the 15 visible keys
-        assert_eq!(parse_input(&b, 15), None);
+        b[9] = 18; // strip slot 17 is valid with 18 slots
+        assert_eq!(parse_input(&b, 18), Some(17));
+        b[9] = 19;
+        assert_eq!(parse_input(&b, 18), None);
         b[9] = 3;
         b[0] = 0; // missing ACK prefix
         assert_eq!(parse_input(&b, 15), None);

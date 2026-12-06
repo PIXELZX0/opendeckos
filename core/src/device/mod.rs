@@ -8,7 +8,10 @@ use image::RgbImage;
 pub struct DeviceInfo {
     pub vendor: &'static str,
     pub name: String,
+    /// Total addressable keys (grid + extras such as a side strip).
     pub keys: usize,
+    /// Keys in the main cols x rows grid; keys >= grid_keys are extras.
+    pub grid_keys: usize,
     pub cols: usize,
     pub rows: usize,
     /// Key image edge length in pixels.
@@ -25,6 +28,10 @@ pub trait Deck: Send {
     /// Blank every key (removes factory images). Default: no-op.
     fn clear(&mut self) -> Result<()> {
         Ok(())
+    }
+    /// Send an image to a raw hardware slot outside the key grid (side strip experiments).
+    fn set_raw_slot_image(&mut self, _slot: usize, _img: &RgbImage, _size: u32, _rotation: u16) -> Result<()> {
+        anyhow::bail!("not supported by this driver")
     }
     /// Called after a batch of image updates.
     fn flush(&mut self) -> Result<()> {

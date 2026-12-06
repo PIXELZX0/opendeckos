@@ -17,8 +17,12 @@ fn redraw(host: &Host, d: &mut Open) -> anyhow::Result<()> {
     let page = host.page();
     d.drawn = host.version.load(Ordering::SeqCst);
     d.deck.set_brightness(profile.brightness)?;
-    let (n, size) = (d.deck.info().keys, d.deck.info().image_size);
+    let (n, size, grid) = (d.deck.info().keys, d.deck.info().image_size, d.deck.info().grid_keys);
     for i in 0..n {
+        // Leave the factory strip picture alone until the profile uses the strip.
+        if i >= grid && profile.strip == 0 && profile.key(page, i).is_none() {
+            continue;
+        }
         let img = render::render_key(profile.key(page, i), size);
         d.deck.set_key_image(i, &img)?;
     }

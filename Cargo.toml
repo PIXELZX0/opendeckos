@@ -3,3 +3,14 @@ members = ["core", "app"]
 # `cargo test` at the root only builds the core (the GPUI app needs platform GPU/window libs).
 default-members = ["core"]
 resolver = "2"
+
+# Smaller debug info for dependencies: GPUI's dependency tree is huge and rustc can run out of RAM.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+# gpui -> zed-async-tar -> xattr 0.2.3 fails to build on Linux with libc >= 0.2.186 (see third_party/xattr).
+[patch.crates-io]
+xattr = { path = "third_party/xattr" }

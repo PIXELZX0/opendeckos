@@ -18,6 +18,7 @@ pub struct State {
     pub kind: &'static str,
     pub cols: usize,
     pub rows: usize,
+    pub strip: usize,
     pub page: usize,
     pub page_name: String,
     pub keys: Vec<KeyView>,
@@ -101,6 +102,7 @@ impl Host {
             kind: "state",
             cols: p.cols,
             rows: p.rows,
+            strip: p.strip,
             page,
             page_name: pg.map(|x| x.name.clone()).unwrap_or_default(),
             keys: pg
@@ -118,15 +120,25 @@ impl Host {
         };
         let Some(action) = action else { return };
         match actions::run(&action) {
-            Ok(Outcome::SwitchPage(n)) => {
-                let max = self.profile.lock().unwrap().pages.len();
-                if n < max {
-                    *self.page.lock().unwrap() = n;
-                    self.notify();
-                }
+            Ok(Outcome::SwitchPage(n)) => self.set_page(n),
+            Ok(Outcome::NextPage) => {
+                let max = self.profile.lock().unwrap().pages.len().max(1);
+                self.set_page((self.page() + 1) % max);
+            }
+            Ok(Outcome::PrevPage) => {
+                let max = self.profile.lock().unwrap().pages.len().max(1);
+                self.set_page((self.page() + max - 1) % max);
             }
             Ok(Outcome::Done) => {}
             Err(e) => eprintln!("action failed: {e:#}"),
+        }
+    }
+
+    /// Show `n` on the deck(s). Ignored if the page does not exist.
+    pub fn set_page(&self, n: usize) {
+        if n < self.profile.lock().unwrap().pages.len() {
+            *self.page.lock().unwrap() = n;
+            self.notify();
         }
     }
 
@@ -165,6 +177,20 @@ mod tests {
         assert!(h.set_profile(bad).is_err());
         assert_eq!(h.profile().name, "Edited");
         let _ = std::fs::remove_dir_all(dir);
+    }
+    #[test]
+    fn next_prev_wrap() {
+        let mut p = Profile::default();
+        p.pages[0].keys[0].action = crate::profile::Action::NextPage;
+        p.pages[1].keys[0].action = crate::profile::Action::PrevPage;
+        p.pages[1].keys[0].index = 0;
+        let h = Host::new(p, "t".into());
+        h.press(0); // page 0 -> 1
+        assert_eq!(h.page(), 1);
+        h.press(0); // prev -> 0
+        assert_eq!(h.page(), 0);
+        h.set_page(99); // ignored
+        assert_eq!(h.page(), 0);
     }
     #[test]
     fn token() {

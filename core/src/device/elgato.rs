@@ -81,6 +81,7 @@ impl ElgatoDeck {
             vendor: "Elgato",
             name: m.name.into(),
             keys: m.cols * m.rows,
+            grid_keys: m.cols * m.rows,
             cols: m.cols,
             rows: m.rows,
             image_size: m.image,

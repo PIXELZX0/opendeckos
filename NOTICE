@@ -1,0 +1,9 @@
+OpenDeckOS bundles or adapts third-party material:
+
+- app/src/text_input.rs is adapted from the `input.rs` example of the `gpui` crate
+  (Copyright Zed Industries, Inc.), licensed under the Apache License 2.0.
+- core/assets/fonts/NanumGothic-Regular.ttf: Copyright (c) 2010, NHN Corporation,
+  SIL Open Font License 1.1 (see core/assets/fonts/OFL.txt).
+- third_party/xattr: the `xattr` crate (MIT/Apache-2.0) with a one-line Linux fix.
+- Protocol details for Mirabox/Ajazz devices were learned from the public source of
+  github.com/4ndv/opendeck-akp153 and the `mirajazz` crate (MPL-2.0); no code was copied.

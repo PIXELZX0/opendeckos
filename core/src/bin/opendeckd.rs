@@ -68,6 +68,23 @@ mod tools {
         }
     }
 
+    /// Send numbered images to hardware slots 15..=17 (the 6th column / side strip) to learn what they are.
+    pub fn strip_test(id: &str, size: u32) -> Result<()> {
+        let (v, p) = parse_id(id)?;
+        let api = hidapi::HidApi::new()?;
+        let info = api.device_list().find(|d| d.vendor_id() == v && d.product_id() == p).context("device not found")?;
+        let Some(mut deck) = device::open(&api, info) else { bail!("no driver for {id}") };
+        for (n, slot) in (15..18).enumerate() {
+            let c = [[255, 0, 255], [0, 220, 220], [255, 140, 0]][n];
+            let cfg = KeyCfg { index: slot, label: format!("S{}", slot), color: c, icon: None, action: Action::None };
+            deck.set_raw_slot_image(slot, &render::render_key(Some(&cfg), size), size, 270)?;
+            println!("sent {size}px image to slot {slot}");
+        }
+        deck.flush()?;
+        println!("Look at the side strip: did anything change? (magenta S15, cyan S16, orange S17)");
+        Ok(())
+    }
+
     /// Paint every key with its number so orientation and key order can be checked by eye.
     pub fn test_pattern(id: &str) -> Result<()> {
         let (v, p) = parse_id(id)?;
@@ -106,6 +123,9 @@ async fn main() -> anyhow::Result<()> {
     }
     if let Some(id) = arg_val(&args, "--probe") {
         return tools::probe(&id);
+    }
+    if let Some(id) = arg_val(&args, "--strip-test") {
+        return tools::strip_test(&id, arg_val(&args, "--size").and_then(|v| v.parse().ok()).unwrap_or(85));
     }
     if let Some(id) = arg_val(&args, "--test-pattern") {
         return tools::test_pattern(&id);

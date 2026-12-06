@@ -22,7 +22,7 @@ input[type=color]{padding:2px;height:36px}
 <main>
   <div class="tabs" id="tabs"></div>
   <div id="grid"></div>
-  <div class="bar"><button class="save" id="save">저장</button><button id="addPage">페이지 추가</button><span id="msg"></span></div>
+  <div class="bar"><label style="margin:0">세로 띠 키 <input id="strip" type="number" min="0" max="8" style="width:56px"></label><button class="save" id="save">저장</button><button id="addPage">페이지 추가</button><span id="msg"></span></div>
 </main>
 <aside id="side"><h2>키를 선택하세요</h2></aside>
 <script>
@@ -36,7 +36,7 @@ const say = (t, bad) => { $("msg").textContent = t; $("msg").style.color = bad ?
 async function load() {
   const r = await fetch("/api/profile?token=" + encodeURIComponent(token));
   if (!r.ok) return say("불러오기 실패 (토큰 확인)", true);
-  profile = await r.json(); draw();
+  profile = await r.json(); $("strip").value = profile.strip || 0; $("strip").onchange = e => { profile.strip = Math.max(0, Math.min(8, +e.target.value || 0)); draw(); }; draw();
 }
 const keyAt = i => profile.pages[page].keys.find(k => k.index === i);
 
@@ -44,12 +44,17 @@ function draw() {
   $("tabs").replaceChildren(...profile.pages.map((p, i) => {
     const b = document.createElement("button"); b.textContent = p.name; b.className = i === page ? "on" : "";
     b.onclick = () => { page = i; sel = null; draw(); }; return b; }));
-  const g = $("grid"); g.style.gridTemplateColumns = `repeat(${profile.cols},1fr)`; g.replaceChildren();
-  for (let i = 0; i < profile.cols * profile.rows; i++) {
+  const strip = profile.strip || 0, gridKeys = profile.cols * profile.rows;
+  const g = $("grid"); g.style.gridTemplateColumns = `repeat(${profile.cols + (strip ? 1 : 0)},1fr)`; g.replaceChildren();
+  const cell = i => {
     const k = keyAt(i), b = document.createElement("button");
     b.className = "k" + (sel === i ? " sel" : ""); b.textContent = k ? k.label : "+";
     if (k) b.style.background = `rgb(${k.color})`;
-    b.onclick = () => { sel = i; draw(); }; g.append(b);
+    b.onclick = () => { sel = i; draw(); }; return b;
+  };
+  for (let r = 0; r < profile.rows; r++) {
+    for (let c = 0; c < profile.cols; c++) g.append(cell(r * profile.cols + c));
+    if (strip) g.append(r < strip ? cell(gridKeys + r) : document.createElement("span"));
   }
   side();
 }
@@ -66,7 +71,7 @@ function side() {
   <label>색상</label><input id="f_color" type="color" value="${hex(k.color)}">
   <label>아이콘 이미지 경로 (선택)</label><input id="f_icon" value="${k.icon || ""}">
   <label>동작</label>
-  <select id="f_type">${[["none","없음"],["open_url","URL 열기"],["hotkey","단축키"],["run","명령 실행"],["page","페이지 이동"]]
+  <select id="f_type">${[["none","없음"],["open_url","URL 열기"],["hotkey","단축키"],["run","명령 실행"],["page","페이지 이동"],["next_page","다음 페이지"],["prev_page","이전 페이지"]]
     .map(([v, t]) => `<option value="${v}" ${a.type === v ? "selected" : ""}>${t}</option>`).join("")}</select>
   <div id="f_extra"></div>
   <div class="bar"><button id="apply" class="save">적용</button>${exists ? '<button id="del">삭제</button>' : ""}</div>`;
@@ -81,7 +86,7 @@ function side() {
   $("apply").onclick = () => {
     const t = $("f_type").value, v = $("f_v")?.value ?? "";
     const action = t === "open_url" ? { type: t, url: v } : t === "hotkey" ? { type: t, keys: v }
-      : t === "run" ? { type: t, command: v } : t === "page" ? { type: t, page: +v } : { type: "none" };
+      : t === "run" ? { type: t, command: v } : t === "page" ? { type: t, page: +v } : { type: t === "next_page" || t === "prev_page" ? t : "none" };
     const nk = { index: sel, label: $("f_label").value, color: rgb($("f_color").value), icon: $("f_icon").value || null, action };
     const keys = profile.pages[page].keys.filter(x => x.index !== sel); keys.push(nk);
     profile.pages[page].keys = keys; draw();
