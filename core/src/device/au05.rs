@@ -127,6 +127,7 @@ impl Au05Deck {
             cols: 3,
             rows: 1,
             image_size: 16, // no displays
+            dials: 1,
             experimental: true,
         };
         Self { dev, info, state: vec![false; KEYS], release_pending: None, last_beat: Instant::now() }

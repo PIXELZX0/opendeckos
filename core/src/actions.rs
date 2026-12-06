@@ -47,7 +47,7 @@ pub fn run(action: &Action) -> anyhow::Result<Outcome> {
         Action::NextPage | Action::PageIndicator => Ok(Outcome::NextPage),
         Action::PrevPage => Ok(Outcome::PrevPage),
         // Plugin actions are delivered to the plugin process by `Host::press`/`release`.
-        Action::Plugin { .. } | Action::None => Ok(Outcome::Done),
+        Action::Plugin { .. } | Action::Clock | Action::Date | Action::None => Ok(Outcome::Done),
     }
 }
 

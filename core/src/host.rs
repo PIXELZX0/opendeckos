@@ -55,6 +55,8 @@ pub struct State {
 /// One deck's profile and what it shows right now.
 struct Deck {
     profile: Profile,
+    /// Shape of the connected hardware (None for the remote deck / never connected this run).
+    layout: Option<Layout>,
     page: usize,
     /// Set while an app-bound page is shown automatically: the page to go back to afterwards.
     app_return: Option<usize>,
@@ -62,7 +64,7 @@ struct Deck {
 
 impl Deck {
     fn new(profile: Profile) -> Self {
-        Deck { profile, page: 0, app_return: None }
+        Deck { profile, layout: None, page: 0, app_return: None }
     }
 }
 
@@ -72,6 +74,8 @@ pub struct Layout {
     pub cols: usize,
     pub rows: usize,
     pub strip: usize,
+    /// Dials at the end of the strip, 3 keys each [left, press, right].
+    pub dials: usize,
 }
 
 pub struct Host {
@@ -131,7 +135,8 @@ impl Host {
 
     /// Make sure `dev` has a profile: load its file, or start an empty one shaped like the hardware.
     pub fn add_device(&self, dev: &str, layout: Layout) {
-        if self.decks.lock().unwrap().contains_key(dev) {
+        if let Some(d) = self.decks.lock().unwrap().get_mut(dev) {
+            d.layout = Some(layout);
             return;
         }
         let path = self.path_for(dev);
@@ -158,7 +163,7 @@ impl Host {
             }
             p
         });
-        self.decks.lock().unwrap().entry(dev.to_string()).or_insert_with(|| Deck::new(profile));
+        self.decks.lock().unwrap().entry(dev.to_string()).or_insert_with(|| Deck::new(profile)).layout = Some(layout);
         self.notify();
     }
 
@@ -192,6 +197,16 @@ impl Host {
     pub fn profile(&self, dev: &str) -> Profile {
         let decks = self.decks.lock().unwrap();
         decks.get(dev).or_else(|| decks.get("")).map(|d| d.profile.clone()).unwrap_or_default()
+    }
+
+    /// Hardware shape of `dev`, once it has connected.
+    pub fn layout(&self, dev: &str) -> Option<Layout> {
+        self.decks.lock().unwrap().get(dev).and_then(|d| d.layout)
+    }
+
+    /// Redraw everything (e.g. the minute changed and clocks must update).
+    pub fn bump(&self) {
+        self.notify();
     }
 
     pub fn page(&self, dev: &str) -> usize {
@@ -391,8 +406,14 @@ impl Host {
             let title = if cfg.label.is_empty() { format!("{} / {}\n{name}", page + 1, p.pages.len()) } else { cfg.label.clone() };
             return render::compose(cfg.color, custom.as_deref(), &title, None, size);
         }
+        if let Action::Clock | Action::Date = cfg.action {
+            let t = crate::clock::now();
+            let text = if cfg.action == Action::Clock { crate::clock::clock_text(t) } else { crate::clock::date_text(t) };
+            let title = if cfg.label.is_empty() { text } else { format!("{text}\n{}", cfg.label) };
+            return render::compose(cfg.color, custom.as_deref(), &title, None, size);
+        }
         let Action::Plugin { uuid, .. } = &cfg.action else {
-            let image = custom.or_else(|| self.auto_icon(&cfg.action));
+            let image = custom.or_else(|| self.auto_icon(&cfg.action)).or_else(|| self.builtin_icon(&cfg.action, !cfg.label.is_empty()));
             return render::compose(cfg.color, image.as_deref(), &cfg.label, None, size);
         };
         let o = self.overlay(ctx);
@@ -401,6 +422,14 @@ impl Host {
         let image = o.image.clone().or(custom).or_else(|| state_img.and_then(|p| self.icon(&p)));
         let title = if cfg.label.is_empty() { o.title.clone().unwrap_or_default() } else { cfg.label.clone() };
         render::compose(cfg.color, image.as_deref(), &title, o.flash, size)
+    }
+
+    /// Built-in action glyph (cached).
+    fn builtin_icon(&self, a: &Action, raised: bool) -> Option<Arc<DynamicImage>> {
+        let body = icons::builtin(a)?;
+        let key = format!("glyph{raised}{body}");
+        let mut cache = self.auto_icons.lock().unwrap();
+        cache.entry(key).or_insert_with(|| icons::glyph_image(&body, raised).map(Arc::new)).clone()
     }
 
     /// The action's default picture; starts loading it in the background on first use.
@@ -497,7 +526,7 @@ mod tests {
     fn device_profiles() {
         let dir = std::env::temp_dir().join(format!("odk-dev-{}", std::process::id()));
         let h = Host::new(Profile::default(), "t".into()).with_path(dir.join("p.json"));
-        let lay = Layout { cols: 3, rows: 1, strip: 3 };
+        let lay = Layout { cols: 3, rows: 1, strip: 3, dials: 1 };
         h.add_device("Ulanzi AU05", lay);
         let p = h.profile("Ulanzi AU05");
         assert_eq!((p.cols, p.rows, p.strip, p.pages.len()), (3, 1, 3, 1));

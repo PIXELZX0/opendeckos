@@ -17,6 +17,8 @@ pub fn describe(a: &Action, pages: &[Page]) -> String {
         Action::OpenUrl { url } => format!("Open {url}"),
         Action::Run { command } => format!("Run {command}"),
         Action::OpenApp { app } => format!("Open app {app}"),
+        Action::Clock => "Shows the time".into(),
+        Action::Date => "Shows the date".into(),
         Action::PageIndicator => "Shows the page number; press for the next page".into(),
         Action::Hotkey { keys } => format!("Hotkey {keys}"),
         Action::Page { page } => format!("Go to page {}", pages.get(*page).map(|p| p.name.as_str()).unwrap_or("?")),

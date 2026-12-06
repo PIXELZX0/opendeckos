@@ -18,6 +18,8 @@ pub struct DeviceInfo {
     pub rows: usize,
     /// Key image edge length in pixels.
     pub image_size: u32,
+    /// Dials at the end of the extras, 3 logical keys each [turn left, press, turn right].
+    pub dials: usize,
     /// True when the driver has not been verified on real hardware.
     pub experimental: bool,
 }

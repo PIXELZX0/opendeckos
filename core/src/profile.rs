@@ -18,6 +18,10 @@ pub enum Action {
     PrevPage,
     /// Shows "page / pages"; pressing it goes to the next page.
     PageIndicator,
+    /// Display only: the local time.
+    Clock,
+    /// Display only: today's date.
+    Date,
     /// An action provided by an installed Stream Deck SDK plugin (`*.sdPlugin`).
     Plugin {
         uuid: String,

@@ -212,6 +212,7 @@ impl MiraboxDeck {
             cols: m.cols,
             rows: m.rows,
             image_size: env_num("OPENDECK_SIZE").unwrap_or(m.image),
+            dials: m.dials.len(),
             experimental: !(m.vid == 0x5548 && m.pid == 0x6670),
         };
         let rotation = env_num("OPENDECK_ROT").map(|r| r as u16).unwrap_or(m.rotation);

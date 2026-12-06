@@ -85,6 +85,7 @@ impl ElgatoDeck {
             cols: m.cols,
             rows: m.rows,
             image_size: m.image,
+            dials: 0,
             experimental: false,
         };
         Self { dev, info }

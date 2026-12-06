@@ -45,7 +45,14 @@ pub fn run(host: Arc<Host>) {
     };
     let mut open: HashMap<String, Open> = HashMap::new();
     let mut last_scan = Instant::now() - Duration::from_secs(60);
+    let mut minute = crate::clock::now().minute;
     loop {
+        // Clock keys: redraw when the minute turns.
+        let m = crate::clock::now().minute;
+        if m != minute {
+            minute = m;
+            host.bump();
+        }
         if last_scan.elapsed() > Duration::from_secs(2) {
             last_scan = Instant::now();
             let _ = api.refresh_devices();
@@ -58,7 +65,7 @@ pub fn run(host: Arc<Host>) {
                     let i = deck.info();
                     eprintln!("connected: {} {}{}", i.vendor, i.name, if i.experimental { " (experimental)" } else { "" });
                     let dev = deck_id(i);
-                    host.add_device(&dev, Layout { cols: i.cols, rows: i.rows, strip: i.keys - i.grid_keys });
+                    host.add_device(&dev, Layout { cols: i.cols, rows: i.rows, strip: i.keys - i.grid_keys, dials: i.dials });
                     let mut o = Open { dev, prev: vec![false; i.keys], deck, drawn: 0 };
                     if let Err(e) = redraw(&host, &mut o) {
                         eprintln!("initial draw failed: {e:#}");

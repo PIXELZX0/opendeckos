@@ -41,6 +41,8 @@ enum Kind {
     /// A one-key Hotkey for a media key (index into MEDIA_KEYS).
     Media(usize),
     PageInd,
+    Clock,
+    Date,
     Run,
     Page,
     Next,
@@ -49,7 +51,7 @@ enum Kind {
 }
 
 /// Built-in actions as (kind, name, glyph, category).
-const BUILTINS: [(Kind, &str, &str, &str); 14] = [
+const BUILTINS: [(Kind, &str, &str, &str); 16] = [
     (Kind::Url, "Website", "↗", "System"),
     (Kind::App, "Open App", "◰", "System"),
     (Kind::Hotkey, "Hotkey", "⌘", "System"),
@@ -64,6 +66,8 @@ const BUILTINS: [(Kind, &str, &str, &str); 14] = [
     (Kind::Next, "Next Page", "→", "Navigation"),
     (Kind::Prev, "Previous Page", "←", "Navigation"),
     (Kind::PageInd, "Page Indicator", "⋯", "Navigation"),
+    (Kind::Clock, "Clock", "◷", "Display"),
+    (Kind::Date, "Date", "▦", "Display"),
 ];
 
 /// Hotkey names of the media actions (see `hotkey::parse`).
@@ -77,6 +81,8 @@ impl Kind {
             Action::Hotkey { keys } => MEDIA_KEYS.iter().position(|m| m.eq_ignore_ascii_case(keys.trim())).map_or(Kind::Hotkey, Kind::Media),
             Action::OpenApp { .. } => Kind::App,
             Action::PageIndicator => Kind::PageInd,
+            Action::Clock => Kind::Clock,
+            Action::Date => Kind::Date,
             Action::Run { .. } => Kind::Run,
             Action::Page { .. } => Kind::Page,
             Action::NextPage => Kind::Next,
@@ -96,6 +102,8 @@ impl Kind {
             Kind::App => Action::OpenApp { app: text.into() },
             Kind::Media(i) => Action::Hotkey { keys: MEDIA_KEYS[i].into() },
             Kind::PageInd => Action::PageIndicator,
+            Kind::Clock => Action::Clock,
+            Kind::Date => Action::Date,
             Kind::Run => Action::Run { command: text.into() },
             Kind::Page => Action::Page { page },
             Kind::Next => Action::NextPage,
@@ -195,7 +203,7 @@ fn glyph(g: &str, size: f32) -> Div {
         .child(g.to_string())
 }
 
-fn icon_or_glyph(icon: Option<PathBuf>, g: &str, size: f32) -> AnyElement {
+fn icon_or_glyph(icon: Option<ImageSource>, g: &str, size: f32) -> AnyElement {
     match icon {
         Some(p) => img(p).size(px(size)).flex_none().rounded_md().into_any_element(),
         None => glyph(g, size).into_any_element(),
@@ -230,6 +238,8 @@ pub struct Editor {
     hex: Entity<TextInput>,
     collapsed: HashSet<String>,
     faces: HashMap<usize, (String, Arc<Image>)>,
+    /// Built-in action glyphs for the action list and inspector.
+    glyphs: HashMap<String, Option<Arc<Image>>>,
     // autosave bookkeeping
     prev_draft: Profile,
     last_edit: Instant,
@@ -287,6 +297,7 @@ impl Editor {
             hex,
             collapsed: HashSet::new(),
             faces: HashMap::new(),
+            glyphs: HashMap::new(),
             last_edit: Instant::now(),
             last_try: None,
             _subs: subs,
@@ -505,7 +516,7 @@ impl Editor {
             None => KeyCfg {
                 index,
                 // These draw their own picture (favicon, app icon, glyph, page number).
-                label: if matches!(d.kind, Kind::Url | Kind::App | Kind::Media(_) | Kind::PageInd) { String::new() } else { d.name.to_string() },
+                label: if matches!(d.kind, Kind::Url | Kind::App | Kind::Media(_) | Kind::PageInd | Kind::Clock | Kind::Date) { String::new() } else { d.name.to_string() },
                 color: old.as_ref().map(|k| k.color).filter(|c| *c != [0, 0, 0]).unwrap_or([32, 36, 48]),
                 icon: None,
                 action: d.kind.build("", target),
@@ -643,16 +654,36 @@ impl Editor {
         Some(img)
     }
 
-    fn key_cell(&mut self, i: usize, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The glyph a built-in action draws on its key, on a list-icon background.
+    fn glyph_img(&mut self, kind: Kind) -> Option<ImageSource> {
+        let a = kind.build("", 0);
+        let body = opendeck_core::icons::builtin(&a)?;
+        self.glyphs
+            .entry(body.clone())
+            .or_insert_with(|| {
+                let pic = opendeck_core::icons::glyph_image(&body, false)?;
+                let png = render::encode_png(&render::compose([58, 58, 58], Some(&pic), "", None, 56));
+                Some(Arc::new(Image::from_bytes(ImageFormat::Png, png)))
+            })
+            .clone()
+            .map(Into::into)
+    }
+
+    fn key_cell(&mut self, i: usize, cx: &mut Context<Self>) -> Stateful<Div> {
+        self.cell(i, KEY, 14., "", cx)
+    }
+
+    /// A key position: `size` px, corner `radius`, `hint` shown while empty.
+    fn cell(&mut self, i: usize, size: f32, radius: f32, hint: &'static str, cx: &mut Context<Self>) -> Stateful<Div> {
         let selected = self.sel == Some(i);
         let page = self.page;
         let face = self.face(i);
         let name: SharedString = self.draft.key(page, i).map(|k| if k.label.is_empty() { format!("Key {}", i + 1) } else { k.label.replace('\n', " ") }).unwrap_or_default().into();
         let mut d = div()
             .id(("cell", i))
-            .size(px(KEY))
+            .size(px(size))
             .flex_none()
-            .rounded(px(14.))
+            .rounded(px(radius))
             .overflow_hidden()
             .bg(rgb(KEY_EMPTY))
             .border_2()
@@ -668,8 +699,31 @@ impl Editor {
             d = d
                 .on_drag(DragKey { index: i, name }, |d: &DragKey, _, _, cx| cx.new(|_| d.clone()))
                 .child(img(face).size_full());
+        } else if !hint.is_empty() {
+            d = d.flex().items_center().justify_center().text_color(rgb(MUTED)).child(hint);
         }
         d
+    }
+
+    /// A dial as on the device: turn left, press (the knob), turn right.
+    fn knob(&mut self, base: usize, cx: &mut Context<Self>) -> Div {
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(self.cell(base, 44., 22., "↺", cx))
+            .child(self.cell(base + 1, KEY, KEY / 2., "●", cx).border_4())
+            .child(self.cell(base + 2, 44., 22., "↻", cx))
+    }
+
+    /// Dials of the deck being edited, and the first strip index they use.
+    fn dials(&self) -> (usize, usize) {
+        let n = self.host.layout(&self.dev).map_or(0, |l| l.dials);
+        let strip = self.draft.strip;
+        if n * 3 > strip {
+            return (0, 0);
+        }
+        (n, self.draft.cols * self.draft.rows + strip - n * 3)
     }
 
     /// Edit another deck's profile (saving pending edits to the current one first).
@@ -763,13 +817,25 @@ impl Editor {
             }
             grid = grid.child(row);
         }
-        let mut deck = div().flex().p(px(22.)).rounded(px(26.)).bg(rgb(0x0b0b0b)).border_1().border_color(rgb(0x2c2c2c)).child(grid);
-        if strip > 0 {
+        let (dials, dial0) = self.dials();
+        let plain = if dials > 0 { dial0 - grid_keys } else { strip };
+        let mut deck = div().flex().items_center().p(px(22.)).rounded(px(26.)).bg(rgb(0x0b0b0b)).border_1().border_color(rgb(0x2c2c2c)).child(grid);
+        if plain > 0 {
             let mut col = div().flex().flex_col().gap(px(14.)).ml(px(22.)).pl(px(22.)).border_l_1().border_color(rgb(0x2c2c2c));
-            for n in 0..strip {
+            for n in 0..plain {
                 col = col.child(self.key_cell(grid_keys + n, cx));
             }
             deck = deck.child(col);
+        }
+        // One dial sits beside the keys (AU05); several sit in a row under them (AKP05/N4).
+        if dials == 1 {
+            deck = deck.child(div().ml(px(22.)).child(self.knob(dial0, cx)));
+        } else if dials > 1 {
+            let mut row = div().flex().gap(px(22.)).justify_center();
+            for d in 0..dials {
+                row = row.child(self.knob(dial0 + d * 3, cx));
+            }
+            deck = div().flex().flex_col().items_center().gap(px(18.)).p(px(22.)).rounded(px(26.)).bg(rgb(0x0b0b0b)).border_1().border_color(rgb(0x2c2c2c)).child(deck.p_0().border_0()).child(row);
         }
         // my_auto rather than justify_center: centred when it fits, scrollable (not clipped) when not.
         base.flex()
@@ -865,14 +931,14 @@ impl Editor {
         let cat = self.host.catalog();
 
         // (category, icon, warning, rows); a row is (action, icon, fallback glyph, tooltip)
-        type Row = (DragAction, Option<PathBuf>, &'static str, String);
+        type Row = (DragAction, Option<ImageSource>, &'static str, String);
         type Group = (String, Option<PathBuf>, Option<String>, Vec<Row>);
         let mut groups: Vec<Group> = vec![];
-        for group in ["System", "Media", "Navigation"] {
+        for group in ["System", "Media", "Navigation", "Display"] {
             let rows: Vec<Row> = BUILTINS
                 .iter()
                 .filter(|b| b.3 == group && matches(group, b.1))
-                .map(|b| (DragAction { kind: b.0, plugin_action: None, name: b.1.into() }, None, b.2, String::new()))
+                .map(|b| (DragAction { kind: b.0, plugin_action: None, name: b.1.into() }, self.glyph_img(b.0), b.2, String::new()))
                 .collect();
             groups.push((group.to_string(), None, None, rows));
         }
@@ -885,7 +951,7 @@ impl Editor {
                 .actions
                 .iter()
                 .filter(|a| matches(&p.category, &a.name))
-                .map(|a| (DragAction { kind: Kind::Plugin, plugin_action: Some(a.uuid.clone()), name: a.name.clone().into() }, a.icon.clone(), "•", a.tooltip.clone()))
+                .map(|a| (DragAction { kind: Kind::Plugin, plugin_action: Some(a.uuid.clone()), name: a.name.clone().into() }, a.icon.clone().map(Into::into), "•", a.tooltip.clone()))
                 .collect();
             groups.push((p.category.clone(), p.icon.clone(), warn, rows));
         }
@@ -999,7 +1065,16 @@ impl Editor {
             return panel.child(caption("Select a key, or drag an action from the list on the right onto a key.")).into_any_element();
         };
         let grid_keys = self.draft.cols * self.draft.rows;
-        let where_ = if sel >= grid_keys { format!("Side key {}", sel - grid_keys + 1) } else { format!("Key {}", sel + 1) };
+        let (dials, dial0) = self.dials();
+        let where_ = if dials > 0 && sel >= dial0 && sel < dial0 + dials * 3 {
+            let d = (sel - dial0) / 3;
+            let part = ["turn left", "press", "turn right"][(sel - dial0) % 3];
+            if dials == 1 { format!("Knob · {part}") } else { format!("Dial {} · {part}", d + 1) }
+        } else if sel >= grid_keys {
+            format!("Side key {}", sel - grid_keys + 1)
+        } else {
+            format!("Key {}", sel + 1)
+        };
         let Some(key) = self.selected().cloned() else {
             return panel.child(div().text_sm().child(where_)).child(caption("Empty — drag an action here, or click one in the list.")).into_any_element();
         };
@@ -1008,12 +1083,12 @@ impl Editor {
         let kind = Kind::of(&key.action);
         let (title, subtitle, icon, glyph_txt, plugin_def) = match &key.action {
             Action::Plugin { uuid, .. } => match cat.action(uuid) {
-                Some((p, a)) => (a.name.clone(), p.name.clone(), a.icon.clone(), "•", Some(a.clone())),
+                Some((p, a)) => (a.name.clone(), p.name.clone(), a.icon.clone().map(Into::into), "•", Some(a.clone())),
                 None => (uuid.clone(), "Plugin not installed".to_string(), None, "?", None),
             },
             a => {
                 let (n, g) = Kind::of(a).builtin().unwrap_or(("No action", "·"));
-                (n.to_string(), "OpenDeckOS".to_string(), None, g, None)
+                (n.to_string(), "OpenDeckOS".to_string(), self.glyph_img(Kind::of(a)), g, None)
             }
         };
 

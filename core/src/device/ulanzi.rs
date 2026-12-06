@@ -152,6 +152,7 @@ impl UlanziDeck {
             cols: COLS,
             rows: 3,
             image_size: ICON,
+            dials: 0,
             experimental: true,
         };
         Self { dev, info, icons: vec![None; KEYS], state: vec![false; KEYS], last_ping: None }

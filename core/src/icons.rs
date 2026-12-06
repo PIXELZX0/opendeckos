@@ -42,6 +42,29 @@ const MEDIA: [(&str, &str); 6] = [
     ("mute", r#"<path d="M6 18h8l10-8v28l-10-8H6z"/><path d="M30 18l12 12M42 18L30 30" stroke="white" stroke-width="3"/>"#),
 ];
 
+const S: &str = r#"fill="none" stroke="white" stroke-width="3" stroke-linecap="round" stroke-linejoin="round""#;
+
+/// Glyph of a built-in action, also its fallback while a favicon/app icon loads or when there is none.
+pub fn builtin(a: &Action) -> Option<String> {
+    let body = match a {
+        Action::OpenUrl { .. } => format!(r#"<g {S}><circle cx="24" cy="24" r="17"/><ellipse cx="24" cy="24" rx="7" ry="17"/><path d="M7 24h34M10 15h28M10 33h28"/></g>"#),
+        Action::OpenApp { .. } => r#"<rect x="8" y="8" width="13" height="13" rx="3"/><rect x="27" y="8" width="13" height="13" rx="3"/><rect x="8" y="27" width="13" height="13" rx="3"/><rect x="27" y="27" width="13" height="13" rx="3"/>"#.into(),
+        Action::Hotkey { keys } => match glyph(keys) {
+            Some(m) => m.into(),
+            None => format!(r#"<g {S}><rect x="4" y="12" width="40" height="26" rx="4"/><path d="M11 20h2M18 20h2M25 20h2M32 20h2M37 20h0M11 26h2M18 26h2M25 26h2M32 26h4M15 32h18"/></g>"#),
+        },
+        Action::Run { .. } => format!(r#"<g {S}><rect x="4" y="8" width="40" height="32" rx="4"/><path d="M12 18l7 6-7 6M23 31h12"/></g>"#),
+        Action::Page { .. } => format!(r#"<g {S}><rect x="14" y="6" width="26" height="30" rx="3"/><path d="M8 13v26a3 3 0 0 0 3 3h21"/></g>"#),
+        Action::NextPage => r#"<path d="M8 24h30M27 13l11 11-11 11" fill="none" stroke="white" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>"#.into(),
+        Action::PrevPage => r#"<path d="M40 24H10M21 13L10 24l11 11" fill="none" stroke="white" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>"#.into(),
+        Action::PageIndicator => r#"<circle cx="12" cy="24" r="4"/><circle cx="24" cy="24" r="4" opacity=".45"/><circle cx="36" cy="24" r="4" opacity=".45"/>"#.into(),
+        Action::Clock => format!(r#"<g {S}><circle cx="24" cy="24" r="17"/><path d="M24 13v11l8 5"/></g>"#),
+        Action::Date => format!(r#"<g {S}><rect x="7" y="10" width="34" height="30" rx="4"/><path d="M7 19h34M16 6v8M32 6v8"/></g><rect x="14" y="25" width="6" height="6" rx="1"/>"#),
+        _ => return None,
+    };
+    Some(body)
+}
+
 /// Media-key glyph for a hotkey made of one media key (any alias `hotkey::parse` accepts).
 fn glyph(keys: &str) -> Option<&'static str> {
     use crate::hotkey::Named::*;
@@ -58,8 +81,10 @@ fn glyph(keys: &str) -> Option<&'static str> {
     MEDIA.iter().find(|m| m.0 == name).map(|m| m.1)
 }
 
-pub fn glyph_image(body: &str) -> Option<DynamicImage> {
-    let svg = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="-12 -12 72 72" fill="white">{body}</svg>"#);
+/// Rasterize a 48x48 glyph with a margin; `raised` leaves room for a title underneath.
+pub fn glyph_image(body: &str, raised: bool) -> Option<DynamicImage> {
+    let vb = if raised { "-18 -10 84 84" } else { "-12 -12 72 72" };
+    let svg = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="{vb}" fill="white">{body}</svg>"#);
     crate::render::render_svg(svg.as_bytes())
 }
 
@@ -75,7 +100,7 @@ pub fn padded(img: DynamicImage) -> DynamicImage {
 /// Blocking: the cached picture for `src`, fetching it into `dir` first if needed.
 pub fn fetch(src: &Source, dir: &Path) -> Option<DynamicImage> {
     let (name, get): (String, fn(&str, &Path) -> bool) = match src {
-        Source::Glyph(g) => return glyph_image(g),
+        Source::Glyph(g) => return glyph_image(g, false),
         Source::Site(h) => (format!("site-{h}.png"), fetch_site),
         Source::App(a) => (format!("app-{}.png", slug(a)), fetch_app),
     };
@@ -169,7 +194,10 @@ mod tests {
     #[test]
     fn glyphs_render() {
         for (_, g) in MEDIA {
-            assert!(glyph_image(g).is_some());
+            assert!(glyph_image(g, false).is_some());
+        }
+        for a in [Action::OpenUrl { url: String::new() }, Action::Run { command: String::new() }, Action::NextPage, Action::Clock, Action::Date, Action::Hotkey { keys: "cmd+c".into() }] {
+            assert!(glyph_image(&builtin(&a).unwrap(), true).is_some());
         }
         assert_eq!(padded(DynamicImage::new_rgba8(30, 30)).width(), 40);
     }

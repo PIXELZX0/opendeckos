@@ -2,6 +2,7 @@
 pub mod actions;
 pub mod device;
 pub mod edit;
+pub mod clock;
 pub mod focus;
 pub mod icons;
 pub mod hardware;

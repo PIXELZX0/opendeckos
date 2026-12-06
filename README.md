@@ -71,9 +71,10 @@ cargo run --bin opendeckd               # 호스트 (127.0.0.1:7878)
 cargo run --bin opendeckd -- --lan      # iPhone/iPad 접속 허용 (토큰 필수)
 cd ios && xcodegen && open OpenDeckOS.xcodeproj   # iOS/iPadOS (macOS + Xcode 15+ 필요)
 cargo run -p opendeckos                 # GPUI 데스크톱 앱 (OPENDECK_LAN=1 로 iPhone/iPad 허용)
+scripts/bundle-macos.sh                 # 아이콘 포함 target/release/OpenDeckOS.app 생성 (macOS)
 ```
 프로필: 기기마다 따로 `~/.opendeckos/devices/<모델>.json` (처음 연결 시 생성: 기본 프로필과 격자가 같으면 그것을 복사, 아니면 기기 모양의 빈 프로필). `~/.opendeckos/profile.json`은 iPhone/iPad 원격 덱용 기본 프로필. 같은 모델 두 대는 프로필을 공유합니다.
-액션: `open_url`, `open_app`, `hotkey`, `run`, `page`, `next_page`, `prev_page`, `page_indicator`; `strip`: 세로 띠 키 개수. · 편집기: `http://127.0.0.1:7878/editor?token=…` (앱의 "Edit profile…" 버튼). 페어링 토큰: `~/.opendeckos/token`.
+액션: `open_url`, `open_app`, `hotkey`, `run`, `page`, `next_page`, `prev_page`, `page_indicator`, `clock`, `date`; `strip`: 세로 띠 키 개수. · 편집기: `http://127.0.0.1:7878/editor?token=…` (앱의 "Edit profile…" 버튼). 페어링 토큰: `~/.opendeckos/token`.
 
 ## 보안
 - 기본은 루프백만 수신. `--lan`일 때도 토큰 없으면 WebSocket 거부.
@@ -93,11 +94,14 @@ cargo run -p opendeckos                 # GPUI 데스크톱 앱 (OPENDECK_LAN=1 
 - **Website**: 키 그림은 사이트의 `apple-touch-icon.png` 또는 `favicon.ico`(시스템 `curl`로 받아 `~/.opendeckos/icon-cache/`에 저장). 이미지 경로를 직접 넣으면 그게 우선.
 - **Media**: 재생/일시정지, 다음 곡, 이전 곡, 볼륨 업/다운, 음소거. 단축키 이름으로도 사용 가능: `playpause`, `nexttrack`, `prevtrack`, `volumeup`, `volumedown`, `mute`.
 - **Page Indicator**: `현재 / 전체` 페이지와 페이지 이름 표시, 누르면 다음 페이지.
+- **Display**(표시 전용, 눌러도 동작 없음): **Clock**(`23:01 Sun`, 분이 바뀌면 갱신), **Date**(`Dec 6 2026`).
+- 기본 동작(Website·Hotkey·Run·페이지 이동 등)은 그림이 없으면 동작 아이콘을 그리고, 제목은 그 아래에 표시.
 - **Hotkey**: `cmd+shift+4`, `ctrl+c`, `f1`–`f20` 등. macOS에서 한글 입력 중이어도 글자 키는 자판 위치로 보냄. macOS는 **손쉬운 사용(Accessibility) 권한** 필요(없으면 로그에 안내). `opendeckd --send-hotkey "cmd+n"`으로 확인 가능.
 
 ## 편집기 (GPUI)
 `cargo run -p opendeckos` 로 열립니다. Stream Deck 앱과 같은 배치입니다.
 - **가운데**: 장치 모양의 키 캔버스. 키에는 장치에 그려지는 그림이 그대로 보입니다(플러그인 아이콘·제목 포함). 키를 끌어 다른 칸에 놓으면 위치가 바뀝니다.
+- 다이얼이 있는 기기는 실제 모양대로 노브(↺ 왼쪽 회전 · ● 누름 · ↻ 오른쪽 회전)로 그립니다. AU05는 키 3개 옆에 노브 1개, AKP05/N4는 키 아래 다이얼 4개.
 - **왼쪽 위**: 기기 탭(연결된 기기 + Remote deck). 고른 기기의 프로필을 편집합니다. 처음엔 먼저 연결된 기기가 열립니다.
 - **오른쪽**: 동작 목록(System, Media, Navigation, 설치된 플러그인별 분류). 검색 가능. 동작을 **키로 끌어다 놓거나**, 키를 선택한 뒤 동작을 클릭하면 배치됩니다.
 - **아래**: 선택한 키 설정(제목·배경색·이미지, 동작별 값). 플러그인 동작은 "Open action settings"로 플러그인 설정 화면(Property Inspector)을 브라우저에서 엽니다.
