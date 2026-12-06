@@ -17,7 +17,11 @@ pub fn url_allowed(url: &str) -> bool {
 
 pub fn run(action: &Action) -> anyhow::Result<Outcome> {
     match action {
-        Action::OpenUrl { url: s } | Action::Hotkey { keys: s } | Action::Run { command: s } if s.trim().is_empty() => Ok(Outcome::Done),
+        Action::OpenUrl { url: s } | Action::Hotkey { keys: s } | Action::Run { command: s } | Action::OpenApp { app: s } if s.trim().is_empty() => Ok(Outcome::Done),
+        Action::OpenApp { app } => {
+            open_app(app.trim())?;
+            Ok(Outcome::Done)
+        }
         Action::OpenUrl { url } => {
             anyhow::ensure!(url_allowed(url), "blocked URL scheme: {url}");
             open::that(url)?;
@@ -40,11 +44,31 @@ pub fn run(action: &Action) -> anyhow::Result<Outcome> {
             Ok(Outcome::Done)
         }
         Action::Page { page } => Ok(Outcome::SwitchPage(*page)),
-        Action::NextPage => Ok(Outcome::NextPage),
+        Action::NextPage | Action::PageIndicator => Ok(Outcome::NextPage),
         Action::PrevPage => Ok(Outcome::PrevPage),
         // Plugin actions are delivered to the plugin process by `Host::press`/`release`.
         Action::Plugin { .. } | Action::None => Ok(Outcome::Done),
     }
+}
+
+fn open_app(app: &str) -> anyhow::Result<()> {
+    #[cfg(target_os = "macos")]
+    let mut c = {
+        let mut c = std::process::Command::new("open");
+        // A path or bundle name; "-a" finds apps by name like Spotlight does.
+        if app.contains('/') { c.arg(app) } else { c.args(["-a", app]) };
+        c
+    };
+    #[cfg(windows)]
+    let mut c = {
+        let mut c = std::process::Command::new("cmd");
+        c.args(["/C", "start", "", app]);
+        c
+    };
+    #[cfg(not(any(target_os = "macos", windows)))]
+    let mut c = std::process::Command::new(app);
+    c.spawn()?;
+    Ok(())
 }
 
 #[cfg(test)]

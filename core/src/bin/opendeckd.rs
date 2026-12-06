@@ -153,7 +153,8 @@ diagnostics:
   --list-hid           list HID devices and which driver claims them
   --probe VID:PID      print raw input reports (verify key mapping)
   --strip-test VID:PID [--size N]   send test images to side-strip slots 15..=17
-  --test-pattern VID:PID            paint every key with its number";
+  --test-pattern VID:PID            paint every key with its number
+  --send-hotkey KEYS   send a shortcut after 1 s, e.g. \"cmd+shift+4\" (checks permissions)";
     if args.iter().any(|a| a == "--help" || a == "-h") {
         println!("{USAGE}");
         return Ok(());
@@ -163,7 +164,7 @@ diagnostics:
     while let Some(a) = it.next() {
         match a.as_str() {
             "--lan" | "--list-hid" => {}
-            "--port" | "--profile" | "--install-plugin" | "--probe" | "--strip-test" | "--size" | "--test-pattern" => {
+            "--port" | "--profile" | "--install-plugin" | "--probe" | "--strip-test" | "--size" | "--test-pattern" | "--send-hotkey" => {
                 it.next();
             }
             _ => anyhow::bail!("unknown argument `{a}`\n{USAGE}"),
@@ -180,6 +181,14 @@ diagnostics:
     }
     if let Some(id) = arg_val(&args, "--test-pattern") {
         return tools::test_pattern(&id);
+    }
+    if let Some(k) = arg_val(&args, "--send-hotkey") {
+        let hk = opendeck_core::hotkey::parse(&k).map_err(anyhow::Error::msg)?;
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        opendeck_core::hotkey::send(&hk)?;
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        println!("sent {k}");
+        return Ok(());
     }
     if let Some(f) = arg_val(&args, "--install-plugin") {
         let dst = opendeck_core::plugins::install(std::path::Path::new(&f), &opendeck_core::plugins::plugins_dir(&config_dir()))?;

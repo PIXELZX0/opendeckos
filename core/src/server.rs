@@ -32,7 +32,7 @@ async fn get_profile(State(host): State<Arc<Host>>, Query(q): Query<HashMap<Stri
     if !authed(&host, &q) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    Json(host.profile()).into_response()
+    Json(host.profile(q.get("dev").map(String::as_str).unwrap_or(""))).into_response()
 }
 
 /// Editing can define shell commands, so it is restricted to the local machine
@@ -49,7 +49,7 @@ async fn put_profile(
     if !peer.ip().is_loopback() {
         return (StatusCode::FORBIDDEN, "profile editing is local-only".to_string());
     }
-    match host.set_profile(p) {
+    match host.set_profile(q.get("dev").map(String::as_str).unwrap_or(""), p) {
         Ok(()) => (StatusCode::OK, "ok".into()),
         Err(e) => (StatusCode::UNPROCESSABLE_ENTITY, e),
     }
@@ -153,7 +153,7 @@ async fn ws(State(host): State<Arc<Host>>, Query(q): Query<HashMap<String, Strin
 }
 
 async fn send_state(sock: &mut WebSocket, host: &Host) -> bool {
-    let json = serde_json::to_string(&host.state()).unwrap();
+    let json = serde_json::to_string(&host.state("")).unwrap();
     sock.send(Message::Text(json.into())).await.is_ok()
 }
 
@@ -171,7 +171,7 @@ async fn session(host: Arc<Host>, mut sock: WebSocket) {
                 Some(Ok(Message::Text(t))) => {
                     if let Ok(v) = serde_json::from_str::<serde_json::Value>(t.as_str()) {
                         if v["type"] == "press" {
-                            if let Some(k) = v["key"].as_u64() { host.press(k as usize); host.release(k as usize); }
+                            if let Some(k) = v["key"].as_u64() { host.press("", k as usize); host.release("", k as usize); }
                         }
                     }
                 }

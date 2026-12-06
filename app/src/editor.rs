@@ -36,7 +36,11 @@ const PALETTE: [u32; 10] = [0x000000, 0x20242f, 0x1e5ac8, 0xc84632, 0x28963c, 0x
 enum Kind {
     None,
     Url,
+    App,
     Hotkey,
+    /// A one-key Hotkey for a media key (index into MEDIA_KEYS).
+    Media(usize),
+    PageInd,
     Run,
     Page,
     Next,
@@ -45,21 +49,34 @@ enum Kind {
 }
 
 /// Built-in actions as (kind, name, glyph, category).
-const BUILTINS: [(Kind, &str, &str, &str); 6] = [
+const BUILTINS: [(Kind, &str, &str, &str); 14] = [
     (Kind::Url, "Website", "↗", "System"),
+    (Kind::App, "Open App", "◰", "System"),
     (Kind::Hotkey, "Hotkey", "⌘", "System"),
-    (Kind::Run, "Open / Run", "›_", "System"),
+    (Kind::Run, "Run Command", "›_", "System"),
+    (Kind::Media(0), "Play / Pause", "⏯", "Media"),
+    (Kind::Media(1), "Next Track", "⏭", "Media"),
+    (Kind::Media(2), "Previous Track", "⏮", "Media"),
+    (Kind::Media(3), "Volume Up", "+", "Media"),
+    (Kind::Media(4), "Volume Down", "−", "Media"),
+    (Kind::Media(5), "Mute", "×", "Media"),
     (Kind::Page, "Go to Page", "#", "Navigation"),
     (Kind::Next, "Next Page", "→", "Navigation"),
     (Kind::Prev, "Previous Page", "←", "Navigation"),
+    (Kind::PageInd, "Page Indicator", "⋯", "Navigation"),
 ];
+
+/// Hotkey names of the media actions (see `hotkey::parse`).
+const MEDIA_KEYS: [&str; 6] = ["playpause", "nexttrack", "prevtrack", "volumeup", "volumedown", "mute"];
 
 impl Kind {
     fn of(a: &Action) -> Kind {
         match a {
             Action::None => Kind::None,
             Action::OpenUrl { .. } => Kind::Url,
-            Action::Hotkey { .. } => Kind::Hotkey,
+            Action::Hotkey { keys } => MEDIA_KEYS.iter().position(|m| m.eq_ignore_ascii_case(keys.trim())).map_or(Kind::Hotkey, Kind::Media),
+            Action::OpenApp { .. } => Kind::App,
+            Action::PageIndicator => Kind::PageInd,
             Action::Run { .. } => Kind::Run,
             Action::Page { .. } => Kind::Page,
             Action::NextPage => Kind::Next,
@@ -69,13 +86,16 @@ impl Kind {
     }
 
     fn has_text(self) -> bool {
-        matches!(self, Kind::Url | Kind::Hotkey | Kind::Run)
+        matches!(self, Kind::Url | Kind::App | Kind::Hotkey | Kind::Run)
     }
 
     fn build(self, text: &str, page: usize) -> Action {
         match self {
             Kind::Url => Action::OpenUrl { url: text.into() },
             Kind::Hotkey => Action::Hotkey { keys: text.into() },
+            Kind::App => Action::OpenApp { app: text.into() },
+            Kind::Media(i) => Action::Hotkey { keys: MEDIA_KEYS[i].into() },
+            Kind::PageInd => Action::PageIndicator,
             Kind::Run => Action::Run { command: text.into() },
             Kind::Page => Action::Page { page },
             Kind::Next => Action::NextPage,
@@ -94,6 +114,7 @@ fn action_text(a: &Action) -> String {
         Action::OpenUrl { url } => url.clone(),
         Action::Hotkey { keys } => keys.clone(),
         Action::Run { command } => command.clone(),
+        Action::OpenApp { app } => app.clone(),
         _ => String::new(),
     }
 }
@@ -183,6 +204,10 @@ fn icon_or_glyph(icon: Option<PathBuf>, g: &str, size: f32) -> AnyElement {
 
 pub struct Editor {
     host: Arc<Host>,
+    /// Deck being edited: "" = default profile (remote deck), else a hardware deck's name.
+    dev: String,
+    /// The user picked a deck; until then follow the first one that connects.
+    dev_chosen: bool,
     /// Profile last known to be live on the host; `draft` is the working copy, saved automatically.
     base: Profile,
     draft: Profile,
@@ -233,10 +258,14 @@ impl Editor {
             cx.observe(&value, |this, _, cx| this.on_value(cx)),
             cx.observe(&hex, |this, _, cx| this.on_hex(cx)),
         ];
-        let draft = host.profile();
-        let host_page = host.page();
+        // Start on the first connected deck, if any.
+        let dev = host.devices().into_iter().next().unwrap_or_default();
+        let draft = host.profile(&dev);
+        let host_page = host.page(&dev);
         let mut ed = Editor {
             host,
+            dev,
+            dev_chosen: false,
             base: draft.clone(),
             prev_draft: draft.clone(),
             draft,
@@ -288,7 +317,12 @@ impl Editor {
             return;
         }
         self.seen = now;
-        let live = self.host.profile();
+        if !self.dev_chosen && self.dev.is_empty() {
+            if let Some(d) = self.host.devices().into_iter().next() {
+                self.select_dev(d, cx);
+            }
+        }
+        let live = self.host.profile(&self.dev);
         if live != self.base {
             if self.draft == self.base {
                 self.draft = live.clone();
@@ -298,7 +332,7 @@ impl Editor {
             }
             self.base = live;
         }
-        let hp = self.host.page();
+        let hp = self.host.page(&self.dev);
         if hp != self.host_page {
             self.host_page = hp;
             if hp != self.page && hp < self.draft.pages.len() {
@@ -314,7 +348,7 @@ impl Editor {
         // Plugin settings are changed by the plugin / its property inspector, not here. If a slot still holds
         // what was last saved there, take the live settings (they may have changed meanwhile). A slot whose
         // key was moved or replaced keeps the settings that travelled with it.
-        let live = self.host.profile();
+        let live = self.host.profile(&self.dev);
         let plugin_at = |p: &Profile, pi: usize, i: usize| match p.key(pi, i).map(|k| &k.action) {
             Some(Action::Plugin { uuid, settings }) => Some((uuid.clone(), settings.clone())),
             _ => None,
@@ -333,12 +367,12 @@ impl Editor {
         }
         self.prev_draft = self.draft.clone();
         self.last_try = Some(self.draft.clone());
-        match self.host.set_profile(self.draft.clone()) {
+        match self.host.set_profile(&self.dev, self.draft.clone()) {
             Ok(()) => {
                 self.base = self.draft.clone();
                 self.status = None;
-                if self.host.page() != self.page {
-                    self.host.set_page(self.page);
+                if self.host.page(&self.dev) != self.page {
+                    self.host.set_page(&self.dev, self.page);
                 }
             }
             Err(e) => self.status = Some((e, true)),
@@ -376,7 +410,7 @@ impl Editor {
         self.page = p.min(self.draft.pages.len().saturating_sub(1));
         self.sel = None;
         // Like the Stream Deck app: the device follows the page shown in the editor.
-        self.host.set_page(self.page);
+        self.host.set_page(&self.dev, self.page);
         self.sync_inputs(cx);
         cx.notify();
     }
@@ -470,7 +504,8 @@ impl Editor {
             },
             None => KeyCfg {
                 index,
-                label: d.name.to_string(),
+                // These draw their own picture (favicon, app icon, glyph, page number).
+                label: if matches!(d.kind, Kind::Url | Kind::App | Kind::Media(_) | Kind::PageInd) { String::new() } else { d.name.to_string() },
                 color: old.as_ref().map(|k| k.color).filter(|c| *c != [0, 0, 0]).unwrap_or([32, 36, 48]),
                 icon: None,
                 action: d.kind.build("", target),
@@ -585,7 +620,8 @@ impl Editor {
 
     fn open_inspector(&mut self, cx: &mut Context<Self>) {
         let (Some(web), Some(sel)) = (&self.web, self.sel) else { return };
-        let url = format!("{web}/pi?context={}&token={}", context(self.page, sel), self.host.token);
+        let ctx = context(&self.dev, self.page, sel).replace('%', "%25").replace(' ', "%20").replace('|', "%7C").replace('&', "%26").replace('#', "%23");
+        let url = format!("{web}/pi?context={ctx}&token={}", self.host.token);
         cx.open_url(&url);
     }
 
@@ -594,7 +630,7 @@ impl Editor {
     /// The key face exactly as the device draws it (cached until the key or host state changes).
     fn face(&mut self, i: usize) -> Option<Arc<Image>> {
         let cfg = self.draft.key(self.page, i)?;
-        let ctx = context(self.page, i);
+        let ctx = context(&self.dev, self.page, i);
         let sig = format!("{}|{}|{}", ctx, self.host.version.load(Ordering::SeqCst), serde_json::to_string(cfg).unwrap_or_default());
         if let Some((s, img)) = self.faces.get(&i) {
             if *s == sig {
@@ -636,9 +672,58 @@ impl Editor {
         d
     }
 
-    fn header(&mut self, _cx: &mut Context<Self>) -> impl IntoElement {
-        let state = self.host.state();
-        let device = if state.devices.is_empty() { "No device connected".to_string() } else { state.devices.join(", ") };
+    /// Edit another deck's profile (saving pending edits to the current one first).
+    fn select_dev(&mut self, dev: String, cx: &mut Context<Self>) {
+        if dev == self.dev {
+            return;
+        }
+        if self.draft != self.base {
+            self.save(cx);
+        }
+        self.dev = dev;
+        let live = self.host.profile(&self.dev);
+        self.base = live.clone();
+        self.prev_draft = live.clone();
+        self.draft = live;
+        self.last_try = None;
+        self.host_page = self.host.page(&self.dev);
+        self.page = self.host_page.min(self.draft.pages.len().saturating_sub(1));
+        self.sel = None;
+        self.status = None;
+        self.faces.clear();
+        self.sync_inputs(cx);
+        cx.notify();
+    }
+
+    fn header(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let connected = self.host.devices();
+        let mut tabs = div().flex().items_center().gap_1();
+        for (n, dev) in self.host.decks().into_iter().enumerate() {
+            let on = dev.is_empty() || connected.contains(&dev);
+            let name = if dev.is_empty() { "Remote deck".to_string() } else { dev.clone() };
+            let sel = dev == self.dev;
+            tabs = tabs.child(
+                div()
+                    .id(("dev", n))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_3()
+                    .py_1()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .bg(rgb(if sel { 0x2d3b55 } else { 0x262626 }))
+                    .border_1()
+                    .border_color(rgb(if sel { ACCENT } else { 0x262626 }))
+                    .hover(|s| s.bg(rgb(0x333333)))
+                    .child(div().size(px(8.)).rounded_full().bg(rgb(if on { 0x4cc38a } else { 0x555555 })))
+                    .child(div().text_sm().child(name))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.dev_chosen = true;
+                        this.select_dev(dev.clone(), cx)
+                    })),
+            );
+        }
         let saving = if let Some((msg, err)) = self.status.clone() {
             div().text_sm().text_color(rgb(if err { DANGER } else { 0x4cc38a })).child(msg)
         } else if self.draft != self.base {
@@ -656,19 +741,7 @@ impl Editor {
             .bg(rgb(HEADER))
             .border_b_1()
             .border_color(rgb(LINE))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_3()
-                    .py_1()
-                    .rounded_md()
-                    .bg(rgb(0x262626))
-                    .child(div().size(px(10.)).rounded_full().bg(rgb(if state.devices.is_empty() { 0x555555 } else { 0x4cc38a })))
-                    .child(div().text_sm().child(device)),
-            )
-            .child(div().text_sm().text_color(rgb(MUTED)).child(format!("Profile: {}", self.draft.name)))
+            .child(tabs)
             .child(div().flex_1())
             .child(saving)
             .child(div().w(px(260.)).child(self.search.clone()))
@@ -698,14 +771,12 @@ impl Editor {
             }
             deck = deck.child(col);
         }
+        // my_auto rather than justify_center: centred when it fits, scrollable (not clipped) when not.
         base.flex()
             .flex_col()
             .items_center()
-            .justify_center()
-            .gap_5()
             .p_6()
-            .child(deck)
-            .child(self.page_bar(cx))
+            .child(div().my_auto().flex().flex_col().items_center().gap_5().child(deck).child(self.page_bar(cx)))
             .into_any_element()
     }
 
@@ -797,7 +868,7 @@ impl Editor {
         type Row = (DragAction, Option<PathBuf>, &'static str, String);
         type Group = (String, Option<PathBuf>, Option<String>, Vec<Row>);
         let mut groups: Vec<Group> = vec![];
-        for group in ["System", "Navigation"] {
+        for group in ["System", "Media", "Navigation"] {
             let rows: Vec<Row> = BUILTINS
                 .iter()
                 .filter(|b| b.3 == group && matches(group, b.1))
@@ -980,7 +1051,8 @@ impl Editor {
         if kind.has_text() {
             let hint = match kind {
                 Kind::Url => "URL (https://… or mailto:…)",
-                Kind::Hotkey => "Keys, e.g. cmd+shift+4, ctrl+c, f5",
+                Kind::Hotkey => "Keys, e.g. cmd+shift+4, ctrl+c, f5, playpause, volumeup",
+                Kind::App => "App name or path, e.g. Safari, /Applications/Slack.app, notepad.exe",
                 _ => "Command (runs on this computer)",
             };
             right = right.child(caption(hint)).child(self.value.clone());

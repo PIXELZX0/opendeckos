@@ -17,7 +17,7 @@ pub fn watch(host: Arc<Host>) {
     loop {
         let now = frontmost();
         // Re-check when the app changes or when the app bindings were edited.
-        let apps: Vec<Vec<String>> = host.profile().pages.into_iter().map(|p| p.apps).collect();
+        let apps = host.app_bindings();
         if now.is_some() && (now != last || apps != bound) {
             bound = apps;
             host.app_focus(now.as_deref().unwrap_or_default());

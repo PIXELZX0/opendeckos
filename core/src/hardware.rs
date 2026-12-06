@@ -1,20 +1,22 @@
 use crate::device::{self, Deck};
 use crate::host::Host;
-use crate::host::context;
+use crate::host::{context, Layout};
 use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 struct Open {
+    /// Profile name in the host (see `deck_id`).
+    dev: String,
     deck: Box<dyn Deck>,
     prev: Vec<bool>,
     drawn: u64,
 }
 
 fn redraw(host: &Host, d: &mut Open) -> anyhow::Result<()> {
-    let profile = host.profile();
-    let page = host.page();
+    let profile = host.profile(&d.dev);
+    let page = host.page(&d.dev);
     d.drawn = host.version.load(Ordering::SeqCst);
     d.deck.set_brightness(profile.brightness)?;
     let (n, size, grid) = (d.deck.info().keys, d.deck.info().image_size, d.deck.info().grid_keys);
@@ -23,10 +25,16 @@ fn redraw(host: &Host, d: &mut Open) -> anyhow::Result<()> {
         if i >= grid && profile.strip == 0 && profile.key(page, i).is_none() {
             continue;
         }
-        let img = host.render_cfg(profile.key(page, i), &context(page, i), size);
+        let img = host.render_cfg(profile.key(page, i), &context(&d.dev, page, i), size);
         d.deck.set_key_image(i, &img)?;
     }
     d.deck.flush()
+}
+
+/// Name a deck's profile is stored under: its model, e.g. "Mirabox HSV293S".
+/// ponytail: two decks of the same model share one profile; add a serial number if that matters.
+pub fn deck_id(i: &device::DeviceInfo) -> String {
+    if i.name.starts_with(i.vendor) { i.name.clone() } else { format!("{} {}", i.vendor, i.name) }
 }
 
 /// Blocking loop: discovers decks (hot-plug), forwards presses, redraws on change.
@@ -49,7 +57,9 @@ pub fn run(host: Arc<Host>) {
                 if let Some(deck) = device::open(&api, info) {
                     let i = deck.info();
                     eprintln!("connected: {} {}{}", i.vendor, i.name, if i.experimental { " (experimental)" } else { "" });
-                    let mut o = Open { prev: vec![false; i.keys], deck, drawn: 0 };
+                    let dev = deck_id(i);
+                    host.add_device(&dev, Layout { cols: i.cols, rows: i.rows, strip: i.keys - i.grid_keys });
+                    let mut o = Open { dev, prev: vec![false; i.keys], deck, drawn: 0 };
                     if let Err(e) = redraw(&host, &mut o) {
                         eprintln!("initial draw failed: {e:#}");
                         continue;
@@ -57,14 +67,10 @@ pub fn run(host: Arc<Host>) {
                     open.insert(id, o);
                 }
             }
-            host.set_devices(
-                open.values()
-                    .map(|o| {
-                        let i = o.deck.info();
-                        if i.name.starts_with(i.vendor) { i.name.clone() } else { format!("{} {}", i.vendor, i.name) }
-                    })
-                    .collect(),
-            );
+            let mut names: Vec<String> = open.values().map(|o| o.dev.clone()).collect();
+            names.sort();
+            names.dedup();
+            host.set_devices(names);
         }
 
         let mut dead = vec![];
@@ -74,9 +80,9 @@ pub fn run(host: Arc<Host>) {
                     for (i, down) in states.iter().enumerate() {
                         let was = o.prev.get(i).copied().unwrap_or(false);
                         if *down && !was {
-                            host.press(i);
+                            host.press(&o.dev, i);
                         } else if !*down && was {
-                            host.release(i);
+                            host.release(&o.dev, i);
                         }
                     }
                     o.prev = states;

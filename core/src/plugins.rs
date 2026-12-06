@@ -337,7 +337,7 @@ fn platform() -> &'static str {
 }
 
 fn device_json(host: &Host) -> Value {
-    let p = host.profile();
+    let p = host.profile("");
     json!({"id": DEVICE_ID, "name": "OpenDeckOS", "type": 0, "size": {"columns": p.cols, "rows": p.rows}})
 }
 
@@ -358,8 +358,8 @@ pub fn info_json(host: &Host, plugin: &str, version: &str) -> Value {
 
 /// The plugin action at `ctx` in the saved profile (any page), as the SDK describes it.
 pub fn action_info(host: &Host, ctx: &str) -> Option<Value> {
-    let (page, index) = parse_context(ctx)?;
-    let p = host.profile();
+    let (dev, page, index) = parse_context(ctx)?;
+    let p = host.profile(&dev);
     let Action::Plugin { uuid, settings } = &p.key(page, index)?.action else { return None };
     Some(json!({
         "action": uuid, "context": ctx, "device": DEVICE_ID,
@@ -367,20 +367,23 @@ pub fn action_info(host: &Host, ctx: &str) -> Option<Value> {
     }))
 }
 
+/// Plugin keys on the visible page of every deck.
 fn instances(host: &Host) -> HashMap<String, Inst> {
-    let p = host.profile();
-    let page = host.page();
-    let Some(pg) = p.pages.get(page) else { return HashMap::new() };
-    pg.keys
-        .iter()
-        .filter_map(|k| match &k.action {
-            Action::Plugin { uuid, settings } => Some((
-                context(page, k.index),
-                Inst { action: uuid.clone(), settings: settings.clone(), col: k.index % p.cols, row: k.index / p.cols },
-            )),
-            _ => None,
-        })
-        .collect()
+    let mut out = HashMap::new();
+    for dev in host.decks() {
+        let p = host.profile(&dev);
+        let page = host.page(&dev);
+        let Some(pg) = p.pages.get(page) else { continue };
+        for k in &pg.keys {
+            if let Action::Plugin { uuid, settings } = &k.action {
+                out.insert(
+                    context(&dev, page, k.index),
+                    Inst { action: uuid.clone(), settings: settings.clone(), col: k.index % p.cols, row: k.index / p.cols },
+                );
+            }
+        }
+    }
+    out
 }
 
 impl Rt {
@@ -852,7 +855,7 @@ mod tests {
 
     #[test]
     fn context_roundtrip() {
-        assert_eq!(parse_context(&context(3, 14)), Some((3, 14)));
+        assert_eq!(parse_context(&context("", 3, 14)), Some(("".into(), 3, 14)));
         assert_eq!(parse_context("nope"), None);
     }
 }

@@ -1,10 +1,10 @@
 use crate::actions::{self, Outcome};
 use crate::plugins::{Catalog, Cmd};
-use crate::profile::{Action, KeyCfg, Profile};
-use crate::render;
+use crate::profile::{Action, KeyCfg, Page, Profile};
+use crate::{icons, render};
 use image::{DynamicImage, RgbImage};
 use serde::Serialize;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -20,14 +20,16 @@ pub struct Overlay {
     pub flash: Option<bool>,
 }
 
-/// Stream Deck SDK "context": identifies one key position on one page.
-pub fn context(page: usize, index: usize) -> String {
-    format!("p{page}k{index}")
+/// Stream Deck SDK "context": identifies one key position on one page of one deck.
+/// `dev` "" is the default profile (remote deck); hardware decks are named by model.
+pub fn context(dev: &str, page: usize, index: usize) -> String {
+    if dev.is_empty() { format!("p{page}k{index}") } else { format!("{dev}|p{page}k{index}") }
 }
 
-pub fn parse_context(ctx: &str) -> Option<(usize, usize)> {
-    let (p, k) = ctx.strip_prefix('p')?.split_once('k')?;
-    Some((p.parse().ok()?, k.parse().ok()?))
+pub fn parse_context(ctx: &str) -> Option<(String, usize, usize)> {
+    let (dev, pk) = ctx.rsplit_once('|').unwrap_or(("", ctx));
+    let (p, k) = pk.strip_prefix('p')?.split_once('k')?;
+    Some((dev.to_string(), p.parse().ok()?, k.parse().ok()?))
 }
 
 #[derive(Serialize, Clone)]
@@ -50,25 +52,47 @@ pub struct State {
     pub devices: Vec<String>,
 }
 
+/// One deck's profile and what it shows right now.
+struct Deck {
+    profile: Profile,
+    page: usize,
+    /// Set while an app-bound page is shown automatically: the page to go back to afterwards.
+    app_return: Option<usize>,
+}
+
+impl Deck {
+    fn new(profile: Profile) -> Self {
+        Deck { profile, page: 0, app_return: None }
+    }
+}
+
+/// Layout a deck needs from its profile (set from the hardware on first connect).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Layout {
+    pub cols: usize,
+    pub rows: usize,
+    pub strip: usize,
+}
+
 pub struct Host {
     pub token: String,
+    /// Default profile file; device profiles live in `devices/` next to it.
     path: Option<std::path::PathBuf>,
-    profile: Mutex<Profile>,
-    page: Mutex<usize>,
+    decks: Mutex<BTreeMap<String, Deck>>,
     devices: Mutex<Vec<String>>,
     /// Bumped whenever the visible state changes; the hardware loop redraws on change.
-    pub version: AtomicU64,
+    pub version: Arc<AtomicU64>,
     pub changed: broadcast::Sender<()>,
     overlays: Mutex<HashMap<String, Overlay>>,
     catalog: Mutex<Arc<Catalog>>,
     icons: Mutex<HashMap<PathBuf, Option<Arc<DynamicImage>>>>,
+    /// Default pictures (favicons, app icons) by source; None while loading or when unavailable.
+    auto_icons: Arc<Mutex<HashMap<String, Option<Arc<DynamicImage>>>>>,
     plugin_tx: OnceLock<UnboundedSender<Cmd>>,
-    /// Plugin keys currently held: key index -> context at press time.
-    held: Mutex<HashMap<usize, String>>,
+    /// Plugin keys currently held: (deck, key index) -> context at press time.
+    held: Mutex<HashMap<(String, usize), String>>,
     /// Port of the Stream Deck SDK WebSocket (plugins and property inspectors), once started.
     pub plugin_port: OnceLock<u16>,
-    /// Set while an app-bound page is shown automatically: the page to go back to afterwards.
-    app_return: Mutex<Option<usize>>,
 }
 
 impl Host {
@@ -76,10 +100,10 @@ impl Host {
         Host {
             token,
             path: None,
-            profile: Mutex::new(profile),
-            page: Mutex::new(0),
+            decks: Mutex::new(BTreeMap::from([(String::new(), Deck::new(profile))])),
             devices: Mutex::new(vec![]),
-            version: AtomicU64::new(1),
+            version: Arc::new(AtomicU64::new(1)),
+            auto_icons: Arc::new(Mutex::new(HashMap::new())),
             changed: broadcast::channel(64).0,
             overlays: Mutex::new(HashMap::new()),
             catalog: Mutex::new(Arc::new(Catalog::default())),
@@ -87,44 +111,91 @@ impl Host {
             plugin_tx: OnceLock::new(),
             held: Mutex::new(HashMap::new()),
             plugin_port: OnceLock::new(),
-            app_return: Mutex::new(None),
         }
     }
 
-    /// Where `set_profile` persists changes.
+    /// Where `set_profile` persists the default profile (device profiles go to `devices/` beside it).
     pub fn with_path(mut self, path: std::path::PathBuf) -> Self {
         self.path = Some(path);
         self
     }
 
-    /// Validate, persist and apply a new profile.
-    pub fn set_profile(&self, p: Profile) -> Result<(), String> {
+    fn path_for(&self, dev: &str) -> Option<PathBuf> {
+        let path = self.path.as_ref()?;
+        if dev.is_empty() {
+            return Some(path.clone());
+        }
+        let slug: String = dev.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+        Some(path.with_file_name("devices").join(format!("{slug}.json")))
+    }
+
+    /// Make sure `dev` has a profile: load its file, or start an empty one shaped like the hardware.
+    pub fn add_device(&self, dev: &str, layout: Layout) {
+        if self.decks.lock().unwrap().contains_key(dev) {
+            return;
+        }
+        let path = self.path_for(dev);
+        let profile = path.as_deref().filter(|p| p.exists()).and_then(|p| Profile::load(p).ok()).unwrap_or_else(|| {
+            // Same grid as the default profile: start from it, so setups made before
+            // per-device profiles keep working. Otherwise an empty profile shaped like the deck.
+            let def = self.profile("");
+            let p = if def.cols == layout.cols && def.rows == layout.rows {
+                Profile { name: dev.to_string(), strip: layout.strip.min(16), ..def }
+            } else {
+                Profile {
+                    name: dev.to_string(),
+                    cols: layout.cols.clamp(1, 8),
+                    rows: layout.rows.clamp(1, 8),
+                    strip: layout.strip.min(16),
+                    brightness: def.brightness,
+                    pages: vec![Page { name: "Home".into(), ..Default::default() }],
+                }
+            };
+            if let Some(path) = &path {
+                if let Err(e) = p.save(path) {
+                    eprintln!("saving profile for {dev} failed: {e:#}");
+                }
+            }
+            p
+        });
+        self.decks.lock().unwrap().entry(dev.to_string()).or_insert_with(|| Deck::new(profile));
+        self.notify();
+    }
+
+    /// Every deck with a profile: "" (default / remote) first, then hardware decks by name.
+    pub fn decks(&self) -> Vec<String> {
+        self.decks.lock().unwrap().keys().cloned().collect()
+    }
+
+    /// Validate, persist and apply a new profile for `dev`.
+    pub fn set_profile(&self, dev: &str, p: Profile) -> Result<(), String> {
         p.validate()?;
-        if let Some(path) = &self.path {
-            p.save(path).map_err(|e| format!("save failed: {e}"))?;
+        if let Some(path) = self.path_for(dev) {
+            p.save(&path).map_err(|e| format!("save failed: {e}"))?;
         }
         let pages = p.pages.len();
-        *self.profile.lock().unwrap() = p;
-        let mut page = self.page.lock().unwrap();
-        if *page >= pages {
-            *page = 0;
+        let mut decks = self.decks.lock().unwrap();
+        let d = decks.entry(dev.to_string()).or_insert_with(|| Deck::new(p.clone()));
+        d.profile = p;
+        if d.page >= pages {
+            d.page = 0;
         }
-        drop(page);
-        let mut ret = self.app_return.lock().unwrap();
-        if ret.is_some_and(|r| r >= pages) {
-            *ret = Some(0);
+        if d.app_return.is_some_and(|r| r >= pages) {
+            d.app_return = Some(0);
         }
-        drop(ret);
+        drop(decks);
         self.notify();
         Ok(())
     }
 
-    pub fn profile(&self) -> Profile {
-        self.profile.lock().unwrap().clone()
+    /// `dev`'s profile; an unknown deck gets the default one.
+    pub fn profile(&self, dev: &str) -> Profile {
+        let decks = self.decks.lock().unwrap();
+        decks.get(dev).or_else(|| decks.get("")).map(|d| d.profile.clone()).unwrap_or_default()
     }
 
-    pub fn page(&self) -> usize {
-        *self.page.lock().unwrap()
+    pub fn page(&self, dev: &str) -> usize {
+        self.decks.lock().unwrap().get(dev).map_or(0, |d| d.page)
     }
 
     pub fn set_devices(&self, names: Vec<String>) {
@@ -136,14 +207,19 @@ impl Host {
         }
     }
 
+    /// Connected hardware decks.
+    pub fn devices(&self) -> Vec<String> {
+        self.devices.lock().unwrap().clone()
+    }
+
     fn notify(&self) {
         self.version.fetch_add(1, Ordering::SeqCst);
         let _ = self.changed.send(());
     }
 
-    pub fn state(&self) -> State {
-        let p = self.profile.lock().unwrap();
-        let page = (*self.page.lock().unwrap()).min(p.pages.len().saturating_sub(1));
+    pub fn state(&self, dev: &str) -> State {
+        let p = self.profile(dev);
+        let page = self.page(dev).min(p.pages.len().saturating_sub(1));
         let pg = p.pages.get(page);
         State {
             kind: "state",
@@ -159,40 +235,32 @@ impl Host {
                         .map(|k| {
                             let mut label = k.label.clone();
                             if label.is_empty() && matches!(k.action, Action::Plugin { .. }) {
-                                label = self.overlay(&context(page, k.index)).title.unwrap_or_default();
+                                label = self.overlay(&context(dev, page, k.index)).title.unwrap_or_default();
                             }
                             KeyView { index: k.index, label, color: k.color }
                         })
                         .collect()
                 })
                 .unwrap_or_default(),
-            devices: self.devices.lock().unwrap().clone(),
+            devices: self.devices(),
         }
     }
 
-    /// Handle a key press from hardware or a remote client.
-    pub fn press(&self, key: usize) {
-        let action = {
-            let p = self.profile.lock().unwrap();
-            p.key(self.page(), key).map(|k| k.action.clone())
-        };
-        let Some(action) = action else { return };
+    /// Handle a key press on deck `dev` (hardware or a remote client).
+    pub fn press(&self, dev: &str, key: usize) {
+        let page = self.page(dev);
+        let Some(action) = self.profile(dev).key(page, key).map(|k| k.action.clone()) else { return };
         if let Action::Plugin { .. } = action {
-            let ctx = context(self.page(), key);
-            self.held.lock().unwrap().insert(key, ctx.clone());
+            let ctx = context(dev, page, key);
+            self.held.lock().unwrap().insert((dev.to_string(), key), ctx.clone());
             self.send_plugin(Cmd::KeyDown(ctx));
             return;
         }
+        let pages = self.profile(dev).pages.len().max(1);
         match actions::run(&action) {
-            Ok(Outcome::SwitchPage(n)) => self.set_page(n),
-            Ok(Outcome::NextPage) => {
-                let max = self.profile.lock().unwrap().pages.len().max(1);
-                self.set_page((self.page() + 1) % max);
-            }
-            Ok(Outcome::PrevPage) => {
-                let max = self.profile.lock().unwrap().pages.len().max(1);
-                self.set_page((self.page() + max - 1) % max);
-            }
+            Ok(Outcome::SwitchPage(n)) => self.set_page(dev, n),
+            Ok(Outcome::NextPage) => self.set_page(dev, (page + 1) % pages),
+            Ok(Outcome::PrevPage) => self.set_page(dev, (page + pages - 1) % pages),
             Ok(Outcome::Done) => {}
             Err(e) => eprintln!("action failed: {e:#}"),
         }
@@ -200,37 +268,49 @@ impl Host {
 
     /// Key released (plugins get `keyUp`; built-in actions fire on press).
     /// Uses the context from the press, so the right plugin gets keyUp even if the page changed meanwhile.
-    pub fn release(&self, key: usize) {
-        if let Some(ctx) = self.held.lock().unwrap().remove(&key) {
+    pub fn release(&self, dev: &str, key: usize) {
+        if let Some(ctx) = self.held.lock().unwrap().remove(&(dev.to_string(), key)) {
             self.send_plugin(Cmd::KeyUp(ctx));
         }
     }
 
-    /// Show `n` on the deck(s). Ignored if the page does not exist.
-    pub fn set_page(&self, n: usize) {
-        if n < self.profile.lock().unwrap().pages.len() {
-            *self.page.lock().unwrap() = n;
+    /// Show page `n` on deck `dev`. Ignored if the page does not exist.
+    pub fn set_page(&self, dev: &str, n: usize) {
+        let mut decks = self.decks.lock().unwrap();
+        let Some(d) = decks.get_mut(dev) else { return };
+        if n < d.profile.pages.len() && d.page != n {
+            d.page = n;
+            drop(decks);
             self.notify();
         }
     }
 
-    /// The frontmost app changed: show its page (`Page::apps`), or go back to the page
-    /// that was showing before an app page took over.
+    /// App bindings of every deck, to notice edits (see `focus::watch`).
+    pub fn app_bindings(&self) -> Vec<Vec<String>> {
+        self.decks.lock().unwrap().values().flat_map(|d| d.profile.pages.iter().map(|p| p.apps.clone())).collect()
+    }
+
+    /// The frontmost app changed: on every deck, show its page (`Page::apps`), or go back to
+    /// the page that was showing before an app page took over.
     pub fn app_focus(&self, ids: &[String]) {
-        let target = self.profile.lock().unwrap().page_for_app(ids);
-        let mut ret = self.app_return.lock().unwrap();
-        match target {
-            Some(t) => {
-                ret.get_or_insert(self.page());
-                if self.page() != t {
-                    self.set_page(t);
+        let mut changed = false;
+        for d in self.decks.lock().unwrap().values_mut() {
+            let before = d.page;
+            match d.profile.page_for_app(ids) {
+                Some(t) => {
+                    d.app_return.get_or_insert(d.page);
+                    d.page = t;
+                }
+                None => {
+                    if let Some(r) = d.app_return.take() {
+                        d.page = r.min(d.profile.pages.len().saturating_sub(1));
+                    }
                 }
             }
-            None => {
-                if let Some(r) = ret.take() {
-                    self.set_page(r);
-                }
-            }
+            changed |= d.page != before;
+        }
+        if changed {
+            self.notify();
         }
     }
 
@@ -272,20 +352,21 @@ impl Host {
 
     /// Store a plugin key's settings (from `setSettings`) and persist the profile.
     pub fn set_key_settings(&self, ctx: &str, settings: serde_json::Value) -> bool {
-        let Some((page, index)) = parse_context(ctx) else { return false };
-        let mut p = self.profile.lock().unwrap();
+        let Some((dev, page, index)) = parse_context(ctx) else { return false };
+        let mut decks = self.decks.lock().unwrap();
+        let Some(p) = decks.get_mut(&dev).map(|d| &mut d.profile) else { return false };
         let Some(k) = p.pages.get_mut(page).and_then(|pg| pg.keys.iter_mut().find(|k| k.index == index)) else { return false };
         let Action::Plugin { settings: s, .. } = &mut k.action else { return false };
         if *s == settings {
             return true;
         }
         *s = settings;
-        if let Some(path) = &self.path {
-            if let Err(e) = p.save(path) {
+        if let Some(path) = self.path_for(&dev) {
+            if let Err(e) = p.save(&path) {
                 eprintln!("saving plugin settings failed: {e:#}");
             }
         }
-        drop(p);
+        drop(decks);
         self.notify();
         true
     }
@@ -303,8 +384,16 @@ impl Host {
     pub fn render_cfg(&self, cfg: Option<&KeyCfg>, ctx: &str, size: u32) -> RgbImage {
         let Some(cfg) = cfg else { return render::render_key(None, size) };
         let custom = cfg.icon.as_deref().and_then(|p| self.icon(Path::new(p)));
+        if let Action::PageIndicator = cfg.action {
+            let (dev, page, _) = parse_context(ctx).unwrap_or_default();
+            let p = self.profile(&dev);
+            let name = p.pages.get(page).map_or("", |pg| pg.name.as_str());
+            let title = if cfg.label.is_empty() { format!("{} / {}\n{name}", page + 1, p.pages.len()) } else { cfg.label.clone() };
+            return render::compose(cfg.color, custom.as_deref(), &title, None, size);
+        }
         let Action::Plugin { uuid, .. } = &cfg.action else {
-            return render::compose(cfg.color, custom.as_deref(), &cfg.label, None, size);
+            let image = custom.or_else(|| self.auto_icon(&cfg.action));
+            return render::compose(cfg.color, image.as_deref(), &cfg.label, None, size);
         };
         let o = self.overlay(ctx);
         let cat = self.catalog();
@@ -314,9 +403,35 @@ impl Host {
         render::compose(cfg.color, image.as_deref(), &title, o.flash, size)
     }
 
-    pub fn render_key(&self, page: usize, index: usize, size: u32) -> RgbImage {
-        let p = self.profile();
-        self.render_cfg(p.key(page, index), &context(page, index), size)
+    /// The action's default picture; starts loading it in the background on first use.
+    fn auto_icon(&self, a: &Action) -> Option<Arc<DynamicImage>> {
+        let src = icons::source(a)?;
+        let key = format!("{src:?}");
+        let mut cache = self.auto_icons.lock().unwrap();
+        if let Some(hit) = cache.get(&key) {
+            return hit.clone();
+        }
+        if let icons::Source::Glyph(_) = src {
+            let img = icons::fetch(&src, Path::new("")).map(Arc::new);
+            cache.insert(key, img.clone());
+            return img;
+        }
+        cache.insert(key.clone(), None);
+        let dir = self.path.as_ref().map_or_else(|| std::env::temp_dir().join("opendeckos"), |p| p.with_file_name("icon-cache"));
+        let (cache, version, changed) = (self.auto_icons.clone(), self.version.clone(), self.changed.clone());
+        std::thread::spawn(move || {
+            if let Some(img) = icons::fetch(&src, &dir) {
+                cache.lock().unwrap().insert(key, Some(Arc::new(icons::padded(img))));
+                version.fetch_add(1, Ordering::SeqCst);
+                let _ = changed.send(());
+            }
+        });
+        None
+    }
+
+    pub fn render_key(&self, dev: &str, page: usize, index: usize, size: u32) -> RgbImage {
+        let p = self.profile(dev);
+        self.render_cfg(p.key(page, index), &context(dev, page, index), size)
     }
 
     pub fn token_ok(&self, given: &str) -> bool {
@@ -332,23 +447,23 @@ mod tests {
     #[test]
     fn page_switching() {
         let h = Host::new(Profile::default(), "t".into());
-        assert_eq!(h.page(), 0);
-        h.press(14);
-        assert_eq!(h.page(), 1);
-        assert_eq!(h.state().page_name, "More");
-        h.press(14);
-        assert_eq!(h.page(), 0);
-        h.press(3); // unmapped: no-op
+        assert_eq!(h.page(""), 0);
+        h.press("", 14);
+        assert_eq!(h.page(""), 1);
+        assert_eq!(h.state("").page_name, "More");
+        h.press("", 14);
+        assert_eq!(h.page(""), 0);
+        h.press("", 3); // unmapped: no-op
     }
     #[test]
     fn set_profile_persists_and_validates() {
         let dir = std::env::temp_dir().join(format!("odk-{}", std::process::id()));
         let path = dir.join("p.json");
         let h = Host::new(Profile::default(), "t".into()).with_path(path.clone());
-        h.set_profile(Profile { name: "Edited".into(), ..Profile::default() }).unwrap();
+        h.set_profile("", Profile { name: "Edited".into(), ..Profile::default() }).unwrap();
         assert_eq!(Profile::load(&path).unwrap().name, "Edited");
-        assert!(h.set_profile(Profile { cols: 0, ..Profile::default() }).is_err());
-        assert_eq!(h.profile().name, "Edited");
+        assert!(h.set_profile("", Profile { cols: 0, ..Profile::default() }).is_err());
+        assert_eq!(h.profile("").name, "Edited");
         let _ = std::fs::remove_dir_all(dir);
     }
     #[test]
@@ -358,12 +473,12 @@ mod tests {
         p.pages[1].keys[0].action = crate::profile::Action::PrevPage;
         p.pages[1].keys[0].index = 0;
         let h = Host::new(p, "t".into());
-        h.press(0); // page 0 -> 1
-        assert_eq!(h.page(), 1);
-        h.press(0); // prev -> 0
-        assert_eq!(h.page(), 0);
-        h.set_page(99); // ignored
-        assert_eq!(h.page(), 0);
+        h.press("", 0); // page 0 -> 1
+        assert_eq!(h.page(""), 1);
+        h.press("", 0); // prev -> 0
+        assert_eq!(h.page(""), 0);
+        h.set_page("", 99); // ignored
+        assert_eq!(h.page(""), 0);
     }
     #[test]
     fn app_pages() {
@@ -372,11 +487,34 @@ mod tests {
         let h = Host::new(p, "t".into());
         let ids = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         h.app_focus(&ids(&["Code", "com.microsoft.vscode"]));
-        assert_eq!(h.page(), 1);
+        assert_eq!(h.page(""), 1);
         h.app_focus(&ids(&["Safari"]));
-        assert_eq!(h.page(), 0, "back to the page shown before");
+        assert_eq!(h.page(""), 0, "back to the page shown before");
         h.app_focus(&ids(&["Finder"]));
-        assert_eq!(h.page(), 0);
+        assert_eq!(h.page(""), 0);
+    }
+    #[test]
+    fn device_profiles() {
+        let dir = std::env::temp_dir().join(format!("odk-dev-{}", std::process::id()));
+        let h = Host::new(Profile::default(), "t".into()).with_path(dir.join("p.json"));
+        let lay = Layout { cols: 3, rows: 1, strip: 3 };
+        h.add_device("Ulanzi AU05", lay);
+        let p = h.profile("Ulanzi AU05");
+        assert_eq!((p.cols, p.rows, p.strip, p.pages.len()), (3, 1, 3, 1));
+        assert!(dir.join("devices/Ulanzi-AU05.json").exists());
+        assert_eq!(h.decks(), vec!["".to_string(), "Ulanzi AU05".to_string()]);
+        // Each deck pages on its own.
+        h.press("", 14);
+        assert_eq!((h.page(""), h.page("Ulanzi AU05")), (1, 0));
+        // Reload from disk keeps the edit.
+        let mut e = h.profile("Ulanzi AU05");
+        e.name = "Edited".into();
+        h.set_profile("Ulanzi AU05", e).unwrap();
+        let h2 = Host::new(Profile::default(), "t".into()).with_path(dir.join("p.json"));
+        h2.add_device("Ulanzi AU05", lay);
+        assert_eq!(h2.profile("Ulanzi AU05").name, "Edited");
+        assert_eq!(parse_context(&context("Ulanzi AU05", 2, 5)), Some(("Ulanzi AU05".into(), 2, 5)));
+        let _ = std::fs::remove_dir_all(dir);
     }
     #[test]
     fn token() {
@@ -392,13 +530,13 @@ mod tests {
         p.pages[0].keys[0].label = String::new();
         let h = Host::new(p, "t".into());
         assert!(!h.send_plugin(Cmd::KeyDown("p0k0".into())), "no runtime: not delivered");
-        h.press(0); // plugin key without runtime: no panic, no page change
-        assert_eq!(h.page(), 0);
+        h.press("", 0); // plugin key without runtime: no panic, no page change
+        assert_eq!(h.page(""), 0);
         h.update_overlay("p0k0", |o| o.title = Some("42".into()));
-        assert_eq!(h.state().keys[0].label, "42");
+        assert_eq!(h.state("").keys[0].label, "42");
         assert!(h.set_key_settings("p0k0", serde_json::json!({"a": 1})));
-        assert!(matches!(&h.profile().pages[0].keys[0].action, Action::Plugin { settings, .. } if settings["a"] == 1));
+        assert!(matches!(&h.profile("").pages[0].keys[0].action, Action::Plugin { settings, .. } if settings["a"] == 1));
         h.clear_overlay("p0k0");
-        assert_eq!(h.state().keys[0].label, "");
+        assert_eq!(h.state("").keys[0].label, "");
     }
 }

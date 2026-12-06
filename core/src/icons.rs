@@ -1,0 +1,176 @@
+//! Default key pictures: website favicons, application icons and media-key glyphs.
+//! Used when a key has no picture of its own. Network/app lookups run in the background
+//! and are cached on disk; `Host::auto_icon` asks again once they are done.
+use crate::profile::Action;
+use image::DynamicImage;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// Where a key's default picture comes from.
+#[derive(Debug, PartialEq)]
+pub enum Source {
+    /// Built-in glyph (media keys), ready immediately.
+    Glyph(&'static str),
+    /// Favicon of this host name.
+    Site(String),
+    /// Icon of an installed application (name or path).
+    App(String),
+}
+
+pub fn source(a: &Action) -> Option<Source> {
+    match a {
+        Action::OpenUrl { url } => site(url).map(Source::Site),
+        Action::OpenApp { app } if !app.trim().is_empty() => Some(Source::App(app.trim().to_string())),
+        Action::Hotkey { keys } => glyph(keys).map(Source::Glyph),
+        _ => None,
+    }
+}
+
+/// "https://www.example.com:8080/x" -> "www.example.com".
+fn site(url: &str) -> Option<String> {
+    let rest = url.trim().split_once("://")?.1;
+    let host = rest.split(['/', '?', '#']).next()?.rsplit('@').next()?.split(':').next()?;
+    (!host.is_empty() && host.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')).then(|| host.to_ascii_lowercase())
+}
+
+const MEDIA: [(&str, &str); 6] = [
+    ("playpause", r#"<path d="M14 12v24l17-12z"/><rect x="33" y="12" width="5" height="24"/><rect x="41" y="12" width="5" height="24"/>"#),
+    ("nexttrack", r#"<path d="M8 12v24l15-12zM23 12v24l15-12z"/><rect x="38" y="12" width="4" height="24"/>"#),
+    ("prevtrack", r#"<path d="M40 12v24L25 24zM25 12v24L10 24z"/><rect x="6" y="12" width="4" height="24"/>"#),
+    ("volumeup", r#"<path d="M6 18h8l10-8v28l-10-8H6z"/><path d="M30 17a10 10 0 0 1 0 14M35 12a17 17 0 0 1 0 24" fill="none" stroke="white" stroke-width="3"/>"#),
+    ("volumedown", r#"<path d="M6 18h8l10-8v28l-10-8H6z"/><path d="M30 17a10 10 0 0 1 0 14" fill="none" stroke="white" stroke-width="3"/>"#),
+    ("mute", r#"<path d="M6 18h8l10-8v28l-10-8H6z"/><path d="M30 18l12 12M42 18L30 30" stroke="white" stroke-width="3"/>"#),
+];
+
+/// Media-key glyph for a hotkey made of one media key (any alias `hotkey::parse` accepts).
+fn glyph(keys: &str) -> Option<&'static str> {
+    use crate::hotkey::Named::*;
+    let hk = crate::hotkey::parse(keys).ok().filter(|h| h.mods.is_empty())?;
+    let name = match hk.key {
+        PlayPause => "playpause",
+        NextTrack => "nexttrack",
+        PrevTrack => "prevtrack",
+        VolumeUp => "volumeup",
+        VolumeDown => "volumedown",
+        Mute => "mute",
+        _ => return None,
+    };
+    MEDIA.iter().find(|m| m.0 == name).map(|m| m.1)
+}
+
+pub fn glyph_image(body: &str) -> Option<DynamicImage> {
+    let svg = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="-12 -12 72 72" fill="white">{body}</svg>"#);
+    crate::render::render_svg(svg.as_bytes())
+}
+
+/// Shrink a picture onto a transparent margin so a title still fits under it.
+pub fn padded(img: DynamicImage) -> DynamicImage {
+    let side = img.width().max(img.height());
+    let canvas = side * 4 / 3;
+    let mut out = image::RgbaImage::new(canvas, canvas);
+    image::imageops::overlay(&mut out, &img.to_rgba8(), ((canvas - img.width()) / 2) as i64, ((canvas - img.height()) / 2) as i64);
+    DynamicImage::ImageRgba8(out)
+}
+
+/// Blocking: the cached picture for `src`, fetching it into `dir` first if needed.
+pub fn fetch(src: &Source, dir: &Path) -> Option<DynamicImage> {
+    let (name, get): (String, fn(&str, &Path) -> bool) = match src {
+        Source::Glyph(g) => return glyph_image(g),
+        Source::Site(h) => (format!("site-{h}.png"), fetch_site),
+        Source::App(a) => (format!("app-{}.png", slug(a)), fetch_app),
+    };
+    let file = dir.join(name);
+    if !file.exists() {
+        std::fs::create_dir_all(dir).ok()?;
+        let key = match src {
+            Source::Site(h) | Source::App(h) => h,
+            Source::Glyph(_) => unreachable!(),
+        };
+        if !get(key, &file) {
+            return None;
+        }
+    }
+    crate::render::load_image(&file)
+}
+
+fn slug(s: &str) -> String {
+    s.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect()
+}
+
+/// apple-touch-icon (large), else favicon.ico. Uses the system curl (macOS, Windows 10+, Linux).
+// ponytail: root-path icons only; parse <link rel=icon> from the page if sites miss these.
+fn fetch_site(host: &str, out: &Path) -> bool {
+    for path in ["apple-touch-icon.png", "favicon.ico"] {
+        let tmp = out.with_extension("dl");
+        let ok = Command::new("curl")
+            .args(["-fsSL", "--max-time", "8", "--max-filesize", "1000000", "-o"])
+            .arg(&tmp)
+            .arg(format!("https://{host}/{path}"))
+            .status()
+            .is_ok_and(|s| s.success());
+        // Re-encode as PNG so the cache holds a format we can always read.
+        let img = ok.then(|| std::fs::read(&tmp).ok()).flatten().and_then(|b| image::load_from_memory(&b).ok());
+        let _ = std::fs::remove_file(&tmp);
+        if let Some(img) = img.filter(|i| i.width() >= 16) {
+            return img.save_with_format(out, image::ImageFormat::Png).is_ok();
+        }
+    }
+    false
+}
+
+/// Path of an application bundle given its name ("Safari") or path.
+#[cfg(target_os = "macos")]
+pub fn find_app(app: &str) -> Option<PathBuf> {
+    let p = PathBuf::from(app);
+    if p.is_absolute() {
+        return p.exists().then_some(p);
+    }
+    let name = if app.ends_with(".app") { app.to_string() } else { format!("{app}.app") };
+    let home = std::env::var("HOME").unwrap_or_default();
+    ["/Applications", "/System/Applications", "/System/Applications/Utilities", "/Applications/Utilities", &format!("{home}/Applications")]
+        .iter()
+        .map(|d| Path::new(d).join(&name))
+        .find(|p| p.exists())
+}
+
+#[cfg(target_os = "macos")]
+fn fetch_app(app: &str, out: &Path) -> bool {
+    let Some(bundle) = find_app(app) else { return false };
+    let plist = bundle.join("Contents/Info.plist");
+    let read = |k: &str| {
+        Command::new("plutil").args(["-extract", k, "raw", "-o", "-"]).arg(&plist).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+    };
+    let Some(mut icon) = read("CFBundleIconFile").or_else(|| read("CFBundleIconName")) else { return false };
+    if !icon.ends_with(".icns") {
+        icon.push_str(".icns");
+    }
+    let icns = bundle.join("Contents/Resources").join(icon);
+    Command::new("sips").args(["-s", "format", "png", "-Z", "144"]).arg(&icns).arg("--out").arg(out).output().is_ok_and(|o| o.status.success()) && out.exists()
+}
+
+// ponytail: app icons on macOS only; Windows needs ExtractIconEx + bitmap conversion.
+#[cfg(not(target_os = "macos"))]
+fn fetch_app(_: &str, _: &Path) -> bool {
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn sources() {
+        assert_eq!(source(&Action::OpenUrl { url: "https://user@www.GitHub.com:443/x?y".into() }), Some(Source::Site("www.github.com".into())));
+        assert_eq!(source(&Action::OpenUrl { url: "mailto:a@b".into() }), None);
+        assert_eq!(source(&Action::OpenApp { app: " Safari ".into() }), Some(Source::App("Safari".into())));
+        assert!(matches!(source(&Action::Hotkey { keys: "VolumeUp".into() }), Some(Source::Glyph(_))));
+        assert_eq!(source(&Action::Hotkey { keys: "cmd+volumeup".into() }), None);
+        assert_eq!(source(&Action::Hotkey { keys: "cmd+c".into() }), None);
+    }
+    #[test]
+    fn glyphs_render() {
+        for (_, g) in MEDIA {
+            assert!(glyph_image(g).is_some());
+        }
+        assert_eq!(padded(DynamicImage::new_rgba8(30, 30)).width(), 40);
+    }
+}

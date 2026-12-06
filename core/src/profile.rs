@@ -7,6 +7,8 @@ pub enum Action {
     OpenUrl { url: String },
     /// Run a shell command on the host.
     Run { command: String },
+    /// Open an application by name ("Safari") or path.
+    OpenApp { app: String },
     /// Send a keyboard shortcut on the host, e.g. "ctrl+shift+k" (macOS/Windows).
     Hotkey { keys: String },
     /// Switch to another page (0-based).
@@ -14,6 +16,8 @@ pub enum Action {
     /// Go to the next / previous page (wraps around).
     NextPage,
     PrevPage,
+    /// Shows "page / pages"; pressing it goes to the next page.
+    PageIndicator,
     /// An action provided by an installed Stream Deck SDK plugin (`*.sdPlugin`).
     Plugin {
         uuid: String,

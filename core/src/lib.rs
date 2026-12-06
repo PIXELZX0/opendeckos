@@ -3,6 +3,7 @@ pub mod actions;
 pub mod device;
 pub mod edit;
 pub mod focus;
+pub mod icons;
 pub mod hardware;
 pub mod hotkey;
 pub mod host;
