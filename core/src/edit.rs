@@ -26,7 +26,7 @@ pub fn describe(a: &Action, pages: &[Page]) -> String {
 
 impl Profile {
     pub fn add_page(&mut self, name: &str) -> usize {
-        self.pages.push(Page { name: name.into(), keys: vec![] });
+        self.pages.push(Page { name: name.into(), ..Default::default() });
         self.pages.len() - 1
     }
 
@@ -145,9 +145,9 @@ mod tests {
 
     fn three_pages() -> Profile {
         Profile { pages: vec![
-            Page { name: "A".into(), keys: vec![key(0, "to-c", Action::Page { page: 2 }), key(1, "to-b", Action::Page { page: 1 })] },
-            Page { name: "B".into(), keys: vec![key(0, "to-a", Action::Page { page: 0 })] },
-            Page { name: "C".into(), keys: vec![] },
+            Page { name: "A".into(), keys: vec![key(0, "to-c", Action::Page { page: 2 }), key(1, "to-b", Action::Page { page: 1 })], apps: vec![] },
+            Page { name: "B".into(), keys: vec![key(0, "to-a", Action::Page { page: 0 })], apps: vec![] },
+            Page { name: "C".into(), ..Default::default() },
         ], ..Profile::default() }
     }
 
@@ -217,7 +217,7 @@ mod tests {
         assert_eq!(p.slots(), 15);
         p.strip = 3;
         assert_eq!(p.slots(), 18);
-        p.strip = 9;
+        p.strip = 17;
         assert!(p.validate().is_err());
     }
 }

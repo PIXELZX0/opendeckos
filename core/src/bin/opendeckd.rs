@@ -20,52 +20,84 @@ mod tools {
 
     pub fn list_hid() -> Result<()> {
         let api = hidapi::HidApi::new()?;
-        println!("{:<10} {:<28} {:<6} driver", "VID:PID", "product", "iface");
+        println!("{:<10} {:<28} {:<6} {:<10} driver", "VID:PID", "product", "iface", "usage");
         for d in api.device_list() {
             let driver = if device::elgato::model(d.vendor_id(), d.product_id()).is_some() {
                 "elgato"
             } else if device::mirabox::model(d.vendor_id(), d.product_id()).is_some() {
-                "mirabox (known ID, experimental)"
+                "mirabox/ajazz (experimental)"
+            } else if device::au05::matches(d.vendor_id(), d.product_id(), d.usage_page()) {
+                "ulanzi au05 (experimental)"
+            } else if device::ulanzi::matches(d.vendor_id(), d.product_id(), d.interface_number(), d.usage_page()) {
+                "ulanzi (experimental)"
             } else {
                 "-"
             };
             println!(
-                "{:04x}:{:04x}  {:<28} {:<6} {}  [{}]",
+                "{:04x}:{:04x}  {:<28} {:<6} {:04x}:{:04x}  {}  [{}]",
                 d.vendor_id(), d.product_id(),
                 d.product_string().unwrap_or("?"),
-                d.interface_number(), driver,
+                d.interface_number(), d.usage_page(), d.usage(), driver,
                 d.manufacturer_string().unwrap_or("?")
             );
         }
         Ok(())
     }
 
-    fn open_raw(id: &str) -> Result<hidapi::HidDevice> {
+    /// Print raw input reports from every HID interface of the device, tagged with its usage page:usage.
+    pub fn probe(id: &str) -> Result<()> {
         let (v, p) = parse_id(id)?;
         let api = hidapi::HidApi::new()?;
-        api.open(v, p).with_context(|| format!("cannot open {id} (permissions? on Linux add a udev rule; on macOS grant Input Monitoring)"))
-    }
-
-    /// Print raw input reports so the key->byte mapping can be verified.
-    pub fn probe(id: &str) -> Result<()> {
-        let dev = open_raw(id)?;
-        // Some models only report keys after the wake command.
-        let _ = dev.write(&device::mirabox::command(b"DIS", &[]));
-        println!("Press keys on the device (Ctrl+C to quit). Raw input reports:");
-        let mut buf = [0u8; 512];
-        loop {
-            let n = match dev.read_timeout(&mut buf, 500) {
-                Ok(n) => n,
+        let mut threads = vec![];
+        for info in api.device_list().filter(|d| d.vendor_id() == v && d.product_id() == p) {
+            let tag = format!("{:04x}:{:04x}", info.usage_page(), info.usage());
+            let dev = match info.open_device(&api) {
+                Ok(d) => d,
                 Err(e) => {
-                    eprintln!("read error: {e} ({e:?})");
-                    return Err(e.into());
+                    eprintln!("{tag}: cannot open ({e}); on macOS grant Input Monitoring, on Linux add a udev rule");
+                    continue;
                 }
             };
-            if n > 0 {
-                let hex: Vec<String> = buf[..n].iter().map(|b| format!("{b:02x}")).collect();
-                println!("[{n:3}] {}", hex.join(" "));
+            // Some Mirabox models only report keys after the wake command.
+            if let Some(m) = device::mirabox::model(v, p) {
+                let _ = dev.write(&device::mirabox::command(b"DIS", &[], m.packet()));
             }
+            let au05 = device::au05::matches(v, p, info.usage_page());
+            if au05 {
+                for r in device::au05::init() {
+                    println!("{tag}: AU05 init -> {:?}", dev.write(&r));
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+            }
+            threads.push(std::thread::spawn(move || {
+                let mut buf = [0u8; 1024];
+                let mut beat = std::time::Instant::now();
+                loop {
+                    if au05 && beat.elapsed() > std::time::Duration::from_secs(1) {
+                        beat = std::time::Instant::now();
+                        let _ = dev.write(&device::au05::heartbeat());
+                    }
+                    match dev.read_timeout(&mut buf, 500) {
+                        Ok(0) => {}
+                        Ok(n) => {
+                            let plain = if au05 { device::au05::decode(&buf[..n]) } else { None };
+                            let shown = plain.as_deref().unwrap_or(&buf[..n]);
+                            let hex: Vec<String> = shown.iter().map(|b| format!("{b:02x}")).collect();
+                            println!("{tag} [{n:3}] {}", hex.join(" "));
+                        }
+                        Err(e) => return eprintln!("{tag}: read error: {e}"),
+                    }
+                }
+            }));
         }
+        if threads.is_empty() {
+            bail!("no openable interface for {id}; see --list-hid");
+        }
+        println!("Press keys on the device (Ctrl+C to quit). Raw input reports:");
+        for t in threads {
+            let _ = t.join();
+        }
+        Ok(())
     }
 
     /// Send numbered images to hardware slots 15..=17 (the 6th column / side strip) to learn what they are.
@@ -184,6 +216,8 @@ diagnostics:
     println!("Stream Deck plugins: {} loaded (SDK port {pport}, folder {})", host.catalog().plugins.len(), opendeck_core::plugins::plugins_dir(&dir).display());
     let h = host.clone();
     std::thread::spawn(move || hardware::run(h));
+    let h = host.clone();
+    std::thread::spawn(move || opendeck_core::focus::watch(h));
     tokio::signal::ctrl_c().await?;
     Ok(())
 }

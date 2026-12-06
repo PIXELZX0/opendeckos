@@ -27,11 +27,15 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "net",
 fontdb = "0.23"
 fontdue = "0.9"
 base64 = "0.22"
+crc32fast = "1"
 percent-encoding = "2"
 resvg = "0.45"
 
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
 enigo = "0.5"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
 
 # This board's kernel has no CONFIG_HIDRAW, so use libusb on Linux (works on any distro).
 [target.'cfg(target_os = "linux")'.dependencies]

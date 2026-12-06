@@ -198,6 +198,7 @@ pub struct Editor {
     search: Entity<TextInput>,
     filter: Entity<TextInput>,
     page_name: Entity<TextInput>,
+    page_apps: Entity<TextInput>,
     label: Entity<TextInput>,
     icon: Entity<TextInput>,
     value: Entity<TextInput>,
@@ -217,6 +218,7 @@ impl Editor {
         let search = mk(cx, "Search keys and pages…");
         let filter = mk(cx, "Search actions");
         let page_name = mk(cx, "Page name");
+        let page_apps = mk(cx, "Auto-show for apps: Safari, com.microsoft.VSCode, code.exe");
         let label = mk(cx, "Title (\\n = new line)");
         let icon = mk(cx, "Custom image path (optional)");
         let value = mk(cx, "");
@@ -225,6 +227,7 @@ impl Editor {
             cx.observe(&search, |_, _, cx| cx.notify()),
             cx.observe(&filter, |_, _, cx| cx.notify()),
             cx.observe(&page_name, |this, _, cx| this.on_page_name(cx)),
+            cx.observe(&page_apps, |this, _, cx| this.on_page_apps(cx)),
             cx.observe(&label, |this, _, cx| this.on_label(cx)),
             cx.observe(&icon, |this, _, cx| this.on_icon(cx)),
             cx.observe(&value, |this, _, cx| this.on_value(cx)),
@@ -248,6 +251,7 @@ impl Editor {
             search,
             filter,
             page_name,
+            page_apps,
             label,
             icon,
             value,
@@ -356,6 +360,8 @@ impl Editor {
     fn sync_inputs(&mut self, cx: &mut Context<Self>) {
         let name = self.draft.pages.get(self.page).map(|p| p.name.clone()).unwrap_or_default();
         self.page_name.update(cx, |i, cx| i.set_text(&name, cx));
+        let apps = self.draft.pages.get(self.page).map(|p| p.apps.join(", ")).unwrap_or_default();
+        self.page_apps.update(cx, |i, cx| i.set_text(&apps, cx));
         let (label, icon, value, hex) = match self.selected() {
             Some(k) => (k.label.replace('\n', "\\n"), k.icon.clone().unwrap_or_default(), action_text(&k.action), hex_color(k.color)),
             None => Default::default(),
@@ -391,6 +397,16 @@ impl Editor {
         if let Some(p) = self.draft.pages.get_mut(self.page) {
             if !t.is_empty() && p.name != t {
                 p.name = t;
+                cx.notify();
+            }
+        }
+    }
+
+    fn on_page_apps(&mut self, cx: &mut Context<Self>) {
+        let apps: Vec<String> = self.page_apps.read(cx).text().split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+        if let Some(p) = self.draft.pages.get_mut(self.page) {
+            if p.apps != apps {
+                p.apps = apps;
                 cx.notify();
             }
         }
@@ -533,7 +549,7 @@ impl Editor {
     }
 
     fn change_strip(&mut self, delta: isize, cx: &mut Context<Self>) {
-        self.draft.strip = (self.draft.strip as isize + delta).clamp(0, 8) as usize;
+        self.draft.strip = (self.draft.strip as isize + delta).clamp(0, 16) as usize;
         if self.sel.is_some_and(|s| s >= self.draft.slots()) {
             self.sel = None;
             self.sync_inputs(cx);
@@ -740,6 +756,7 @@ impl Editor {
                     .child(button("strip-", "−", false).on_click(cx.listener(|this, _, _, cx| this.change_strip(-1, cx))))
                     .child(button("strip+", "+", false).on_click(cx.listener(|this, _, _, cx| this.change_strip(1, cx)))),
             )
+            .child(div().w(px(520.)).text_sm().child(self.page_apps.clone()))
     }
 
     fn search_results(&mut self, query: &str, cx: &mut Context<Self>) -> impl IntoElement {

@@ -67,6 +67,8 @@ pub struct Host {
     held: Mutex<HashMap<usize, String>>,
     /// Port of the Stream Deck SDK WebSocket (plugins and property inspectors), once started.
     pub plugin_port: OnceLock<u16>,
+    /// Set while an app-bound page is shown automatically: the page to go back to afterwards.
+    app_return: Mutex<Option<usize>>,
 }
 
 impl Host {
@@ -85,6 +87,7 @@ impl Host {
             plugin_tx: OnceLock::new(),
             held: Mutex::new(HashMap::new()),
             plugin_port: OnceLock::new(),
+            app_return: Mutex::new(None),
         }
     }
 
@@ -107,6 +110,11 @@ impl Host {
             *page = 0;
         }
         drop(page);
+        let mut ret = self.app_return.lock().unwrap();
+        if ret.is_some_and(|r| r >= pages) {
+            *ret = Some(0);
+        }
+        drop(ret);
         self.notify();
         Ok(())
     }
@@ -203,6 +211,26 @@ impl Host {
         if n < self.profile.lock().unwrap().pages.len() {
             *self.page.lock().unwrap() = n;
             self.notify();
+        }
+    }
+
+    /// The frontmost app changed: show its page (`Page::apps`), or go back to the page
+    /// that was showing before an app page took over.
+    pub fn app_focus(&self, ids: &[String]) {
+        let target = self.profile.lock().unwrap().page_for_app(ids);
+        let mut ret = self.app_return.lock().unwrap();
+        match target {
+            Some(t) => {
+                ret.get_or_insert(self.page());
+                if self.page() != t {
+                    self.set_page(t);
+                }
+            }
+            None => {
+                if let Some(r) = ret.take() {
+                    self.set_page(r);
+                }
+            }
         }
     }
 
@@ -335,6 +363,19 @@ mod tests {
         h.press(0); // prev -> 0
         assert_eq!(h.page(), 0);
         h.set_page(99); // ignored
+        assert_eq!(h.page(), 0);
+    }
+    #[test]
+    fn app_pages() {
+        let mut p = Profile::default();
+        p.pages[1].apps = vec!["com.microsoft.VSCode".into()];
+        let h = Host::new(p, "t".into());
+        let ids = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        h.app_focus(&ids(&["Code", "com.microsoft.vscode"]));
+        assert_eq!(h.page(), 1);
+        h.app_focus(&ids(&["Safari"]));
+        assert_eq!(h.page(), 0, "back to the page shown before");
+        h.app_focus(&ids(&["Finder"]));
         assert_eq!(h.page(), 0);
     }
     #[test]

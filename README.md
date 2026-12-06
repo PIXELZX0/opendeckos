@@ -21,8 +21,11 @@ Stream Deck 호환 장치(Elgato, Mirabox 등)를 쓰는 오픈소스 컨트롤�
 |---|---|
 | Elgato Stream Deck V2 / MK.2 / XL / XL V2 | 구현 (패킷 인코딩 단위 테스트만. 개발자에게 Elgato 기기가 없어 실기기 검증 불가) |
 | Mirabox HSV293S (`5548:6670`) | **실기기 검증됨** (아래 표). 입력은 눌림 이벤트만 |
-| Mirabox N3 등 그 외 Mirabox/Ajazz | 실험적: USB ID·키 순서 미검증 (`core/src/device/mirabox.rs`의 `MODELS`) |
-| Ulanzi (D200 등) | 미구현 (프로토콜 다름, 드라이버 추가 필요) |
+| Ajazz AKP153/E/R (+rev2), AKP815 | 실험적 (HSV293S와 같은 계열, 커뮤니티 드라이버 기반) |
+| Ajazz AKP03/E/R (+rev2), Mirabox N3/N3EN | 실험적: 표시 키 6 + 일반 버튼 3 + 다이얼 3 |
+| Ajazz AKP05/E/E Pro/CN Pro, Mirabox N4/N4E/N4 Pro, VSDInside N4, Soomfon CN003, Redragon SS552, Mars Gaming MSD-Pro, Streonor S10 Pro | 실험적: 표시 키 10(5x2) + 다이얼 4. 다이얼 화면·터치바 표시는 아직 없음(터치 구간은 다이얼 누름으로 동작) |
+| Ulanzi D200 (`2207:0019`) | 실험적: 13키(5x3, 오른쪽 아래 2칸은 시계 창). 페이지를 ZIP으로 통째 전송 |
+| Ulanzi AU05 Vibe Key (`fff1:00dd`) | **실기기 검증됨** (macOS): 키 3 + 노브(왼쪽·누름·오른쪽). 프로필은 `cols 3 · rows 1 · strip 3`. Ulanzi Studio와 동시에 쓰지 마세요(둘 다 키를 받음). OpenDeckOS를 끄면 1초 안에 기기 자체 단축키로 돌아갑니다 |
 | Elgato Original(v1)/Mini/Plus/Neo/Pedal | 미구현 |
 
 ## Mirabox 연결 확인 절차
@@ -32,6 +35,9 @@ cargo run --bin opendeckd -- --list-hid            # 1) VID:PID 확인 (제품�
 cargo run --bin opendeckd -- --probe 5548:6670     # 2) 키를 눌러 원시 리포트 확인 (VID:PID는 1번 결과로)
 cargo run --bin opendeckd -- --test-pattern 5548:6670   # 3) 모든 키에 번호 표시: 1..N, 좌→우·위→아래, 정방향이어야 함
 ```
+다이얼은 세로 띠 키(`strip`)로 매핑됩니다. 격자 뒤에 일반 버튼, 그다음 다이얼마다 3칸 `[왼쪽 회전, 누름, 오른쪽 회전]` 순서입니다.
+예: AKP05는 `cols 5 · rows 2 · strip 12`, AKP03은 `cols 3 · rows 2 · strip 12`(버튼 3 + 다이얼 3×3)로 설정하세요.
+
 목록에 있는데 driver가 `-`이면 `core/src/device/mirabox.rs`의 `MODELS`에 ID·키 배열·이미지 크기를 추가합니다.
 Linux는 udev 규칙(hidraw 권한), macOS는 입력 모니터링 권한이 필요할 수 있습니다.
 **결과(1~3번 출력과 화면 모습)를 알려주시면 드라이버를 실제 기기에 맞게 고칩니다.**
@@ -51,6 +57,12 @@ Linux는 udev 규칙(hidraw 권한), macOS는 입력 모니터링 권한이 필�
 Linux 커널에 `CONFIG_HIDRAW`가 없으면 hidapi 기본 백엔드가 장치를 못 봅니다. 이 프로젝트는 Linux에서 libusb 백엔드를 쓰며, `packaging/linux/99-opendeckos.rules` udev 규칙이 필요합니다.
 
 프로토콜은 [opendeck-akp153](https://github.com/4ndv/opendeck-akp153)과 `mirajazz`(MPL-2.0)의 공개 소스를 참고해 직접 구현했습니다.
+
+## 앱별 페이지
+페이지마다 "이 페이지를 자동으로 띄울 앱"을 적으면(쉼표 구분), 그 앱이 앞으로 오면 덱이 해당 페이지로 바뀌고 다른 앱으로 가면 원래 보던 페이지로 돌아갑니다.
+- macOS: 앱 이름 또는 번들 ID (`Safari`, `com.microsoft.VSCode`) — `lsappinfo` 사용, 추가 권한 불필요
+- Windows: 실행 파일 이름 (`code.exe` 또는 `code`)
+- Linux: X11에서 `xdotool`이 있으면 프로세스 이름 (Wayland 미지원)
 
 ## 실행
 ```sh
