@@ -17,6 +17,7 @@ pub fn url_allowed(url: &str) -> bool {
 
 pub fn run(action: &Action) -> anyhow::Result<Outcome> {
     match action {
+        Action::OpenUrl { url: s } | Action::Hotkey { keys: s } | Action::Run { command: s } if s.trim().is_empty() => Ok(Outcome::Done),
         Action::OpenUrl { url } => {
             anyhow::ensure!(url_allowed(url), "blocked URL scheme: {url}");
             open::that(url)?;
@@ -41,7 +42,8 @@ pub fn run(action: &Action) -> anyhow::Result<Outcome> {
         Action::Page { page } => Ok(Outcome::SwitchPage(*page)),
         Action::NextPage => Ok(Outcome::NextPage),
         Action::PrevPage => Ok(Outcome::PrevPage),
-        Action::None => Ok(Outcome::Done),
+        // Plugin actions are delivered to the plugin process by `Host::press`/`release`.
+        Action::Plugin { .. } | Action::None => Ok(Outcome::Done),
     }
 }
 

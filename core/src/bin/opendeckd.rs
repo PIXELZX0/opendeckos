@@ -116,6 +116,7 @@ async fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     const USAGE: &str = "opendeckd [--lan] [--port N] [--profile FILE]
   --lan                listen on all interfaces so iPhone/iPad can connect (token required)
+  --install-plugin F   install a .streamDeckPlugin file or *.sdPlugin folder, then exit
 diagnostics:
   --list-hid           list HID devices and which driver claims them
   --probe VID:PID      print raw input reports (verify key mapping)
@@ -130,7 +131,7 @@ diagnostics:
     while let Some(a) = it.next() {
         match a.as_str() {
             "--lan" | "--list-hid" => {}
-            "--port" | "--profile" | "--probe" | "--strip-test" | "--size" | "--test-pattern" => {
+            "--port" | "--profile" | "--install-plugin" | "--probe" | "--strip-test" | "--size" | "--test-pattern" => {
                 it.next();
             }
             _ => anyhow::bail!("unknown argument `{a}`\n{USAGE}"),
@@ -147,6 +148,11 @@ diagnostics:
     }
     if let Some(id) = arg_val(&args, "--test-pattern") {
         return tools::test_pattern(&id);
+    }
+    if let Some(f) = arg_val(&args, "--install-plugin") {
+        let dst = opendeck_core::plugins::install(std::path::Path::new(&f), &opendeck_core::plugins::plugins_dir(&config_dir()))?;
+        println!("installed {}", dst.display());
+        return Ok(());
     }
     let lan = args.iter().any(|a| a == "--lan");
     let port: u16 = arg_val(&args, "--port").and_then(|p| p.parse().ok()).unwrap_or(7878);
@@ -174,6 +180,8 @@ diagnostics:
     if !lan {
         println!("loopback only; use --lan to allow iPhone/iPad on your network");
     }
+    let pport = opendeck_core::plugins::start(host.clone(), dir.clone()).await?;
+    println!("Stream Deck plugins: {} loaded (SDK port {pport}, folder {})", host.catalog().plugins.len(), opendeck_core::plugins::plugins_dir(&dir).display());
     let h = host.clone();
     std::thread::spawn(move || hardware::run(h));
     tokio::signal::ctrl_c().await?;

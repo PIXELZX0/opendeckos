@@ -1,6 +1,6 @@
 use crate::profile::KeyCfg;
 use font8x8::{UnicodeFonts, BASIC_FONTS};
-use image::{imageops, Rgb, RgbImage};
+use image::{imageops, DynamicImage, Rgb, RgbImage};
 use std::sync::OnceLock;
 
 /// Bundled Korean-capable fallback (NanumGothic, SIL OFL; see assets/fonts/OFL.txt).
@@ -73,7 +73,8 @@ fn wrap(fonts: &'static [fontdue::Font], text: &str, px: f32, max_w: f32) -> Vec
     lines
 }
 
-fn draw_vector_text(img: &mut RgbImage, fonts: &'static [fontdue::Font], text: &str, fg: [u8; 3]) {
+/// Draw wrapped text centered horizontally; vertically centered, or near the bottom (titles over icons).
+fn draw_vector_text(img: &mut RgbImage, fonts: &'static [fontdue::Font], text: &str, fg: [u8; 3], bottom: bool, offset: i32) {
     let size = img.width() as f32;
     let mut px = size / 4.0;
     let mut lines;
@@ -86,10 +87,11 @@ fn draw_vector_text(img: &mut RgbImage, fonts: &'static [fontdue::Font], text: &
         px -= 1.0;
     }
     let line_h = px * 1.2;
-    let mut y = (size - lines.len() as f32 * line_h) / 2.0;
+    let block = lines.len() as f32 * line_h;
+    let mut y = if bottom { size - block - size * 0.04 } else { (size - block) / 2.0 } + offset as f32;
     for line in lines {
         let w: f32 = line.chars().map(|c| font_for(fonts, c).metrics(c, px).advance_width).sum();
-        let mut x = (size - w) / 2.0;
+        let mut x = (size - w) / 2.0 + offset as f32;
         let baseline = y + px;
         for c in line.chars() {
             let (m, bitmap) = font_for(fonts, c).rasterize(c, px);
@@ -118,26 +120,62 @@ fn luma(c: [u8; 3]) -> f32 {
     0.299 * c[0] as f32 + 0.587 * c[1] as f32 + 0.114 * c[2] as f32
 }
 
-/// Render a key face. Text uses an 8x8 bitmap font (ASCII only; other chars become '?').
+/// Render a plain (non-plugin) key face.
 pub fn render_key(cfg: Option<&KeyCfg>, size: u32) -> RgbImage {
     let Some(cfg) = cfg else { return RgbImage::from_pixel(size, size, Rgb([0, 0, 0])) };
-    let mut img = RgbImage::from_pixel(size, size, Rgb(cfg.color));
-    if let Some(path) = &cfg.icon {
-        if let Ok(icon) = image::open(path) {
-            let icon = icon.resize_to_fill(size, size, imageops::FilterType::Triangle).to_rgb8();
-            imageops::replace(&mut img, &icon, 0, 0);
+    let icon = cfg.icon.as_deref().and_then(|p| load_image(std::path::Path::new(p)));
+    compose(cfg.color, icon.as_ref(), &cfg.label, None, size)
+}
+
+/// What a key shows: background, optional picture, title and an optional OK/alert flash.
+pub fn compose(color: [u8; 3], image: Option<&DynamicImage>, title: &str, flash: Option<bool>, size: u32) -> RgbImage {
+    let mut img = RgbImage::from_pixel(size, size, Rgb(color));
+    if let Some(pic) = image {
+        let pic = pic.resize_to_fill(size, size, imageops::FilterType::Triangle).to_rgba8();
+        for (dst, src) in img.pixels_mut().zip(pic.pixels()) {
+            let a = src.0[3] as u32;
+            for c in 0..3 {
+                dst.0[c] = ((src.0[c] as u32 * a + dst.0[c] as u32 * (255 - a)) / 255) as u8;
+            }
         }
     }
-    let fg = if luma(cfg.color) > 140.0 { Rgb([0, 0, 0]) } else { Rgb([255, 255, 255]) };
-    let fonts = fonts();
-    if !fonts.is_empty() {
-        draw_vector_text(&mut img, fonts, &cfg.label, fg.0);
+    if let Some(ok) = flash {
+        let tint: [u32; 3] = if ok { [40, 170, 80] } else { [210, 50, 40] };
+        for p in img.pixels_mut() {
+            for (v, t) in p.0.iter_mut().zip(tint) {
+                *v = ((*v as u32 + t * 3) / 4) as u8;
+            }
+        }
+        draw_text(&mut img, if ok { "OK" } else { "!" }, [255, 255, 255], false);
         return img;
     }
-    let scale = if cfg.label.chars().count() <= (size / 16) as usize { 2 } else { 1 };
+    if image.is_some() && !title.is_empty() {
+        // Title over a picture: white with a dark shadow, at the bottom (Stream Deck default).
+        draw_text_at(&mut img, title, [0, 0, 0], true, 1);
+        draw_text_at(&mut img, title, [255, 255, 255], true, 0);
+    } else {
+        let fg = if luma(color) > 140.0 { [0, 0, 0] } else { [255, 255, 255] };
+        draw_text(&mut img, title, fg, false);
+    }
+    img
+}
+
+fn draw_text(img: &mut RgbImage, text: &str, fg: [u8; 3], bottom: bool) {
+    draw_text_at(img, text, fg, bottom, 0)
+}
+
+fn draw_text_at(img: &mut RgbImage, text: &str, fg: [u8; 3], bottom: bool, offset: i32) {
+    let fonts = fonts();
+    if !fonts.is_empty() {
+        return draw_vector_text(img, fonts, text, fg, bottom, offset);
+    }
+    // Last resort: 8x8 bitmap font (ASCII only; other chars become '?').
+    let size = img.width();
+    let fg = Rgb(fg);
+    let scale = if text.chars().count() <= (size / 16) as usize { 2 } else { 1 };
     let cw = 8 * scale;
     let per_line = (size / cw).max(1) as usize;
-    let chars: Vec<char> = cfg.label.chars().collect();
+    let chars: Vec<char> = text.chars().collect();
     let lines: Vec<&[char]> = chars.chunks(per_line).take((size / cw) as usize).collect();
     let total_h = lines.len() as u32 * cw;
     let mut y0 = size.saturating_sub(total_h) / 2;
@@ -162,7 +200,54 @@ pub fn render_key(cfg: Option<&KeyCfg>, size: u32) -> RgbImage {
         }
         y0 += cw;
     }
-    img
+}
+
+/// Load PNG/JPEG/SVG from disk.
+pub fn load_image(path: &std::path::Path) -> Option<DynamicImage> {
+    if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg")) {
+        return render_svg(&std::fs::read(path).ok()?);
+    }
+    image::open(path).ok()
+}
+
+/// Rasterize an SVG to 144x144 (the largest key size we drive).
+pub fn render_svg(data: &[u8]) -> Option<DynamicImage> {
+    let tree = resvg::usvg::Tree::from_data(data, &resvg::usvg::Options::default()).ok()?;
+    let edge = 144u32;
+    let mut pix = resvg::tiny_skia::Pixmap::new(edge, edge)?;
+    let s = tree.size();
+    let k = edge as f32 / s.width().max(s.height());
+    resvg::render(&tree, resvg::tiny_skia::Transform::from_scale(k, k), &mut pix.as_mut());
+    // tiny-skia stores premultiplied alpha.
+    let mut out = image::RgbaImage::new(edge, edge);
+    for (dst, p) in out.pixels_mut().zip(pix.pixels()) {
+        let c = p.demultiply();
+        *dst = image::Rgba([c.red(), c.green(), c.blue(), c.alpha()]);
+    }
+    Some(DynamicImage::ImageRgba8(out))
+}
+
+/// Decode a `data:` URL as sent by Stream Deck plugins (`setImage`): base64 PNG/JPEG/SVG or URL-encoded SVG.
+pub fn decode_data_url(url: &str) -> Option<DynamicImage> {
+    use base64::Engine;
+    let rest = url.strip_prefix("data:")?;
+    let (meta, data) = rest.split_once(',')?;
+    let bytes = if meta.ends_with(";base64") {
+        base64::engine::general_purpose::STANDARD.decode(data.trim()).ok()?
+    } else {
+        percent_encoding::percent_decode_str(data).collect()
+    };
+    if meta.starts_with("image/svg") {
+        render_svg(&bytes)
+    } else {
+        image::load_from_memory(&bytes).ok()
+    }
+}
+
+pub fn encode_png(img: &RgbImage) -> Vec<u8> {
+    let mut out = std::io::Cursor::new(Vec::new());
+    let _ = img.write_to(&mut out, image::ImageFormat::Png);
+    out.into_inner()
 }
 
 pub fn encode_jpeg(img: &RgbImage, quality: u8) -> anyhow::Result<Vec<u8>> {
@@ -201,5 +286,23 @@ mod tests {
     fn jpeg_magic() {
         let j = encode_jpeg(&render_key(None, 72), 90).unwrap();
         assert_eq!(&j[..2], &[0xff, 0xd8]);
+    }
+    #[test]
+    fn data_urls() {
+        use base64::Engine;
+        let png = encode_png(&RgbImage::from_pixel(2, 2, Rgb([255, 0, 0])));
+        let b64 = format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(png));
+        assert_eq!(decode_data_url(&b64).unwrap().to_rgb8().get_pixel(0, 0).0, [255, 0, 0]);
+        let svg = "data:image/svg+xml;charset=utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 4 4'%3E%3Crect width='4' height='4' fill='%2300ff00'/%3E%3C/svg%3E";
+        assert_eq!(decode_data_url(svg).unwrap().to_rgb8().get_pixel(72, 72).0, [0, 255, 0]);
+        assert!(decode_data_url("not a data url").is_none());
+    }
+    #[test]
+    fn picture_and_flash() {
+        let red = DynamicImage::ImageRgb8(RgbImage::from_pixel(8, 8, Rgb([255, 0, 0])));
+        let img = compose([0, 0, 0], Some(&red), "", None, 72);
+        assert_eq!(img.get_pixel(36, 36).0, [255, 0, 0]);
+        let ok = compose([0, 0, 0], None, "", Some(true), 72);
+        assert!(ok.get_pixel(2, 2).0[1] > ok.get_pixel(2, 2).0[0], "showOk tints green");
     }
 }

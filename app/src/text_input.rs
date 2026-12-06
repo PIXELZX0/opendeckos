@@ -584,7 +584,7 @@ impl Render for TextInput {
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .line_height(px(22.))
             .text_size(px(14.))
-            .text_color(rgb(0xe8eaf0))
+            .text_color(rgb(0xececec))
             .child(
                 div()
                     .h(px(22. + 8. * 2.))
@@ -592,9 +592,9 @@ impl Render for TextInput {
                     .px(px(10.))
                     .py(px(8.))
                     .rounded_md()
-                    .bg(rgb(0x161a22))
+                    .bg(rgb(0x1a1a1a))
                     .border_1()
-                    .border_color(if focused { rgb(0x5b8cff) } else { rgb(0x2a3040) })
+                    .border_color(if focused { rgb(0x3d7bf7) } else { rgb(0x3a3a3a) })
                     .overflow_hidden()
                     .child(TextElement { input: cx.entity() }),
             )

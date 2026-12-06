@@ -1,25 +1,36 @@
-//! Native profile editor: pages, key grid (with side strip), key inspector and global search.
+//! Native profile editor laid out like the Stream Deck app: key canvas in the middle, action list
+//! on the right (drag an action onto a key), settings for the selected key below the canvas.
+//! Changes are saved automatically.
 use crate::text_input::TextInput;
 use gpui::{prelude::*, *};
 use opendeck_core::edit::{describe, hex_color, parse_hex_color};
+use opendeck_core::host::context;
+use opendeck_core::plugins::{Cmd, Launch};
 use opendeck_core::profile::{Action, KeyCfg, Profile};
-use opendeck_core::Host;
+use opendeck_core::{render, Host};
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-const BG: u32 = 0x0e1015;
-const PANEL: u32 = 0x141821;
-const LINE: u32 = 0x232a38;
-const FG: u32 = 0xe8eaf0;
-const MUTED: u32 = 0x8a90a0;
-const ACCENT: u32 = 0x2f6df0;
-const CARD: u32 = 0x161a22;
-const DANGER: u32 = 0xc84632;
-const OK: u32 = 0x3cb371;
-const CELL: f32 = 88.0;
+// Dark theme close to the Stream Deck app.
+const HEADER: u32 = 0x161616;
+const CANVAS: u32 = 0x1e1e1e;
+const PANEL: u32 = 0x262626;
+const SIDEBAR: u32 = 0x232323;
+const HOVER: u32 = 0x2f2f2f;
+const LINE: u32 = 0x333333;
+const FG: u32 = 0xececec;
+const MUTED: u32 = 0x8e8e8e;
+const ACCENT: u32 = 0x3d7bf7;
+const KEY_EMPTY: u32 = 0x121212;
+const DANGER: u32 = 0xe5534b;
+const WARN: u32 = 0xd9a32a;
+const KEY: f32 = 92.0;
+const FACE_PX: u32 = 144;
 
-const PALETTE: [u32; 10] = [0x1e5ac8, 0xc84632, 0x28963c, 0x5a3ca0, 0xc89614, 0x20242f, 0x0e8c8c, 0xb43c78, 0x6e6e78, 0x000000];
+const PALETTE: [u32; 10] = [0x000000, 0x20242f, 0x1e5ac8, 0xc84632, 0x28963c, 0x5a3ca0, 0xc89614, 0x0e8c8c, 0xb43c78, 0x6e6e78];
 
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
@@ -30,16 +41,17 @@ enum Kind {
     Page,
     Next,
     Prev,
+    Plugin,
 }
 
-const KINDS: [(Kind, &str); 7] = [
-    (Kind::None, "None"),
-    (Kind::Url, "Open URL"),
-    (Kind::Hotkey, "Hotkey"),
-    (Kind::Run, "Run command"),
-    (Kind::Page, "Go to page"),
-    (Kind::Next, "Next page"),
-    (Kind::Prev, "Prev page"),
+/// Built-in actions as (kind, name, glyph, category).
+const BUILTINS: [(Kind, &str, &str, &str); 6] = [
+    (Kind::Url, "Website", "↗", "System"),
+    (Kind::Hotkey, "Hotkey", "⌘", "System"),
+    (Kind::Run, "Open / Run", "›_", "System"),
+    (Kind::Page, "Go to Page", "#", "Navigation"),
+    (Kind::Next, "Next Page", "→", "Navigation"),
+    (Kind::Prev, "Previous Page", "←", "Navigation"),
 ];
 
 impl Kind {
@@ -52,6 +64,7 @@ impl Kind {
             Action::Page { .. } => Kind::Page,
             Action::NextPage => Kind::Next,
             Action::PrevPage => Kind::Prev,
+            Action::Plugin { .. } => Kind::Plugin,
         }
     }
 
@@ -61,14 +74,18 @@ impl Kind {
 
     fn build(self, text: &str, page: usize) -> Action {
         match self {
-            Kind::None => Action::None,
             Kind::Url => Action::OpenUrl { url: text.into() },
             Kind::Hotkey => Action::Hotkey { keys: text.into() },
             Kind::Run => Action::Run { command: text.into() },
             Kind::Page => Action::Page { page },
             Kind::Next => Action::NextPage,
             Kind::Prev => Action::PrevPage,
+            Kind::None | Kind::Plugin => Action::None,
         }
+    }
+
+    fn builtin(self) -> Option<(&'static str, &'static str)> {
+        BUILTINS.iter().find(|b| b.0 == self).map(|b| (b.1, b.2))
     }
 }
 
@@ -81,59 +98,132 @@ fn action_text(a: &Action) -> String {
     }
 }
 
-fn luma(c: [u8; 3]) -> f32 {
-    0.299 * c[0] as f32 + 0.587 * c[1] as f32 + 0.114 * c[2] as f32
+/// An action being dragged from the action list.
+#[derive(Clone)]
+struct DragAction {
+    kind: Kind,
+    plugin_action: Option<String>,
+    name: SharedString,
 }
 
-fn rgb_of(c: [u8; 3]) -> u32 {
-    u32::from_be_bytes([0, c[0], c[1], c[2]])
+impl Render for DragAction {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        drag_tile(self.name.clone())
+    }
 }
 
-fn button(id: impl Into<ElementId>, text: impl Into<SharedString>, active: bool) -> Stateful<Div> {
+/// A key being dragged to another position.
+#[derive(Clone)]
+struct DragKey {
+    index: usize,
+    name: SharedString,
+}
+
+impl Render for DragKey {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        drag_tile(self.name.clone())
+    }
+}
+
+fn drag_tile(name: SharedString) -> impl IntoElement {
+    div()
+        .size(px(KEY * 0.8))
+        .rounded(px(12.))
+        .bg(rgb(0x2a2a2a))
+        .border_2()
+        .border_color(rgb(ACCENT))
+        .opacity(0.9)
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_xs()
+        .text_color(rgb(FG))
+        .child(name)
+}
+
+fn button(id: impl Into<ElementId>, text: impl Into<SharedString>, primary: bool) -> Stateful<Div> {
     div()
         .id(id)
         .px_3()
         .py_1()
         .rounded_md()
-        .bg(rgb(if active { ACCENT } else { CARD }))
-        .border_1()
-        .border_color(rgb(if active { ACCENT } else { LINE }))
+        .bg(rgb(if primary { ACCENT } else { 0x323232 }))
         .text_sm()
+        .text_color(rgb(FG))
         .cursor_pointer()
         .hover(|s| s.opacity(0.85))
         .child(text.into())
 }
 
+fn caption(t: &str) -> Div {
+    div().text_xs().text_color(rgb(MUTED)).child(t.to_string())
+}
+
+/// Square glyph badge used as the icon of built-in actions.
+fn glyph(g: &str, size: f32) -> Div {
+    div()
+        .size(px(size))
+        .flex_none()
+        .rounded_md()
+        .bg(rgb(0x3a3a3a))
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_sm()
+        .text_color(rgb(FG))
+        .child(g.to_string())
+}
+
+fn icon_or_glyph(icon: Option<PathBuf>, g: &str, size: f32) -> AnyElement {
+    match icon {
+        Some(p) => img(p).size(px(size)).flex_none().rounded_md().into_any_element(),
+        None => glyph(g, size).into_any_element(),
+    }
+}
+
 pub struct Editor {
     host: Arc<Host>,
-    /// Last profile known to be live on the host; `draft` is the user's working copy.
+    /// Profile last known to be live on the host; `draft` is the working copy, saved automatically.
     base: Profile,
     draft: Profile,
     page: usize,
     sel: Option<usize>,
     status: Option<(String, bool)>,
     seen: u64,
+    host_page: usize,
     remote: String,
+    /// http://127.0.0.1:port of the local web server (property inspectors), if it runs.
+    web: Option<String>,
+    plugins_dir: PathBuf,
     search: Entity<TextInput>,
+    filter: Entity<TextInput>,
     page_name: Entity<TextInput>,
     label: Entity<TextInput>,
     icon: Entity<TextInput>,
     value: Entity<TextInput>,
     hex: Entity<TextInput>,
+    collapsed: HashSet<String>,
+    faces: HashMap<usize, (String, Arc<Image>)>,
+    // autosave bookkeeping
+    prev_draft: Profile,
+    last_edit: Instant,
+    last_try: Option<Profile>,
     _subs: Vec<Subscription>,
 }
 
 impl Editor {
-    pub fn new(host: Arc<Host>, remote: String, cx: &mut Context<Self>) -> Self {
+    pub fn new(host: Arc<Host>, remote: String, web: Option<String>, plugins_dir: PathBuf, cx: &mut Context<Self>) -> Self {
         let mk = |cx: &mut Context<Self>, ph: &str| cx.new(|cx| TextInput::new(cx, ph));
-        let search = mk(cx, "Search pages, labels, actions…");
+        let search = mk(cx, "Search keys and pages…");
+        let filter = mk(cx, "Search actions");
         let page_name = mk(cx, "Page name");
-        let label = mk(cx, "Label (use \\n for a new line)");
-        let icon = mk(cx, "Image path (optional)");
+        let label = mk(cx, "Title (\\n = new line)");
+        let icon = mk(cx, "Custom image path (optional)");
         let value = mk(cx, "");
         let hex = mk(cx, "#rrggbb");
         let subs = vec![
             cx.observe(&search, |_, _, cx| cx.notify()),
+            cx.observe(&filter, |_, _, cx| cx.notify()),
             cx.observe(&page_name, |this, _, cx| this.on_page_name(cx)),
             cx.observe(&label, |this, _, cx| this.on_label(cx)),
             cx.observe(&icon, |this, _, cx| this.on_icon(cx)),
@@ -141,51 +231,38 @@ impl Editor {
             cx.observe(&hex, |this, _, cx| this.on_hex(cx)),
         ];
         let draft = host.profile();
+        let host_page = host.page();
         let mut ed = Editor {
             host,
             base: draft.clone(),
+            prev_draft: draft.clone(),
             draft,
-            page: 0,
+            page: host_page,
             sel: None,
             status: None,
             seen: 0,
+            host_page,
             remote,
+            web,
+            plugins_dir,
             search,
+            filter,
             page_name,
             label,
             icon,
             value,
             hex,
+            collapsed: HashSet::new(),
+            faces: HashMap::new(),
+            last_edit: Instant::now(),
+            last_try: None,
             _subs: subs,
         };
         ed.sync_inputs(cx);
 
-        // Follow changes made elsewhere (hardware presses, web editor) while we have no unsaved edits.
         cx.spawn(async move |this: WeakEntity<Editor>, cx: &mut AsyncApp| loop {
             cx.background_executor().timer(Duration::from_millis(150)).await;
-            if this
-                .update(cx, |ed, cx| {
-                    let now = ed.host.version.load(Ordering::SeqCst);
-                    if now != ed.seen {
-                        ed.seen = now;
-                        let live = ed.host.profile();
-                        if live != ed.base {
-                            if ed.draft == ed.base {
-                                // No local edits: follow the change (e.g. made in the web editor).
-                                ed.draft = live.clone();
-                                ed.page = ed.page.min(ed.draft.pages.len().saturating_sub(1));
-                                ed.sel = None;
-                                ed.sync_inputs(cx);
-                            } else {
-                                ed.status = Some(("Profile changed elsewhere; saving will overwrite it".into(), true));
-                            }
-                            ed.base = live;
-                        }
-                        cx.notify();
-                    }
-                })
-                .is_err()
-            {
+            if this.update(cx, |ed, cx| ed.tick(cx)).is_err() {
                 break;
             }
         })
@@ -193,11 +270,79 @@ impl Editor {
         ed
     }
 
-    // ---- state helpers -------------------------------------------------------------------
-
-    fn dirty(&self) -> bool {
-        self.draft != self.base
+    /// Periodic: autosave quiet edits, follow changes made elsewhere (device, plugins, web editor).
+    fn tick(&mut self, cx: &mut Context<Self>) {
+        if self.draft != self.prev_draft {
+            self.prev_draft = self.draft.clone();
+            self.last_edit = Instant::now();
+        }
+        if self.draft != self.base && self.last_edit.elapsed() > Duration::from_millis(400) && self.last_try.as_ref() != Some(&self.draft) {
+            self.save(cx);
+        }
+        let now = self.host.version.load(Ordering::SeqCst);
+        if now == self.seen {
+            return;
+        }
+        self.seen = now;
+        let live = self.host.profile();
+        if live != self.base {
+            if self.draft == self.base {
+                self.draft = live.clone();
+                self.prev_draft = live.clone();
+                self.page = self.page.min(self.draft.pages.len().saturating_sub(1));
+                self.sync_inputs(cx);
+            }
+            self.base = live;
+        }
+        let hp = self.host.page();
+        if hp != self.host_page {
+            self.host_page = hp;
+            if hp != self.page && hp < self.draft.pages.len() {
+                self.page = hp;
+                self.sel = None;
+                self.sync_inputs(cx);
+            }
+        }
+        cx.notify();
     }
+
+    fn save(&mut self, cx: &mut Context<Self>) {
+        // Plugin settings are changed by the plugin / its property inspector, not here. If a slot still holds
+        // what was last saved there, take the live settings (they may have changed meanwhile). A slot whose
+        // key was moved or replaced keeps the settings that travelled with it.
+        let live = self.host.profile();
+        let plugin_at = |p: &Profile, pi: usize, i: usize| match p.key(pi, i).map(|k| &k.action) {
+            Some(Action::Plugin { uuid, settings }) => Some((uuid.clone(), settings.clone())),
+            _ => None,
+        };
+        for (pi, pg) in self.draft.pages.iter_mut().enumerate() {
+            for k in pg.keys.iter_mut() {
+                if let Action::Plugin { uuid, settings } = &mut k.action {
+                    let unchanged = plugin_at(&self.base, pi, k.index) == Some((uuid.clone(), settings.clone()));
+                    if let Some((lu, ls)) = plugin_at(&live, pi, k.index).filter(|_| unchanged) {
+                        if lu == *uuid {
+                            *settings = ls;
+                        }
+                    }
+                }
+            }
+        }
+        self.prev_draft = self.draft.clone();
+        self.last_try = Some(self.draft.clone());
+        match self.host.set_profile(self.draft.clone()) {
+            Ok(()) => {
+                self.base = self.draft.clone();
+                self.status = None;
+                if self.host.page() != self.page {
+                    self.host.set_page(self.page);
+                }
+            }
+            Err(e) => self.status = Some((e, true)),
+        }
+        cx.notify();
+    }
+
+    // ---- state helpers -------------------------------------------------------------------
 
     fn key_mut(&mut self) -> Option<&mut KeyCfg> {
         let sel = self.sel?;
@@ -224,12 +369,16 @@ impl Editor {
     fn select_page(&mut self, p: usize, cx: &mut Context<Self>) {
         self.page = p.min(self.draft.pages.len().saturating_sub(1));
         self.sel = None;
+        // Like the Stream Deck app: the device follows the page shown in the editor.
+        self.host.set_page(self.page);
         self.sync_inputs(cx);
         cx.notify();
     }
 
     fn select_key(&mut self, page: usize, key: Option<usize>, cx: &mut Context<Self>) {
-        self.page = page.min(self.draft.pages.len().saturating_sub(1));
+        if page != self.page {
+            self.select_page(page, cx);
+        }
         self.sel = key;
         self.sync_inputs(cx);
         cx.notify();
@@ -291,13 +440,49 @@ impl Editor {
 
     // ---- commands --------------------------------------------------------------------------
 
-    fn create_key(&mut self, cx: &mut Context<Self>) {
-        if let Some(i) = self.sel {
-            let key = KeyCfg { index: i, label: String::new(), color: [32, 36, 48], icon: None, action: Action::None };
-            self.draft.set_key(self.page, key);
-            self.sync_inputs(cx);
-            cx.notify();
+    /// Put an action on a key (drop from the action list, or click with a key selected).
+    fn assign(&mut self, index: usize, d: &DragAction, cx: &mut Context<Self>) {
+        let old = self.draft.key(self.page, index).cloned();
+        let target = (self.page + 1) % self.draft.pages.len().max(1);
+        let key = match &d.plugin_action {
+            Some(uuid) => KeyCfg {
+                index,
+                label: String::new(),
+                color: [0, 0, 0],
+                icon: None,
+                action: Action::Plugin { uuid: uuid.clone(), settings: serde_json::json!({}) },
+            },
+            None => KeyCfg {
+                index,
+                label: d.name.to_string(),
+                color: old.as_ref().map(|k| k.color).filter(|c| *c != [0, 0, 0]).unwrap_or([32, 36, 48]),
+                icon: None,
+                action: d.kind.build("", target),
+            },
+        };
+        self.draft.set_key(self.page, key);
+        self.sel = Some(index);
+        self.sync_inputs(cx);
+        cx.notify();
+    }
+
+    /// Swap two key positions (drag a key onto another).
+    fn move_key(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        if from == to {
+            return;
         }
+        if let Some(pg) = self.draft.pages.get_mut(self.page) {
+            for k in pg.keys.iter_mut() {
+                if k.index == from {
+                    k.index = to;
+                } else if k.index == to {
+                    k.index = from;
+                }
+            }
+        }
+        self.sel = Some(to);
+        self.sync_inputs(cx);
+        cx.notify();
     }
 
     fn delete_key(&mut self, cx: &mut Context<Self>) {
@@ -306,16 +491,6 @@ impl Editor {
             self.sync_inputs(cx);
             cx.notify();
         }
-    }
-
-    fn set_kind(&mut self, kind: Kind, cx: &mut Context<Self>) {
-        let text = self.value.read(cx).text().to_string();
-        let target = (self.page + 1) % self.draft.pages.len().max(1);
-        if let Some(k) = self.key_mut() {
-            let keep_page = if let Action::Page { page } = k.action { page } else { target };
-            k.action = kind.build(&text, keep_page);
-        }
-        cx.notify();
     }
 
     fn set_color(&mut self, c: [u8; 3], cx: &mut Context<Self>) {
@@ -358,312 +533,509 @@ impl Editor {
     }
 
     fn change_strip(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let n = (self.draft.strip as isize + delta).clamp(0, 8) as usize;
-        self.draft.strip = n;
-        if let Some(s) = self.sel {
-            if s >= self.draft.slots() {
-                self.sel = None;
-                self.sync_inputs(cx);
-            }
+        self.draft.strip = (self.draft.strip as isize + delta).clamp(0, 8) as usize;
+        if self.sel.is_some_and(|s| s >= self.draft.slots()) {
+            self.sel = None;
+            self.sync_inputs(cx);
         }
         cx.notify();
     }
 
-    fn save(&mut self, cx: &mut Context<Self>) {
-        self.status = Some(match self.host.set_profile(self.draft.clone()) {
-            Ok(()) => {
-                self.base = self.draft.clone();
-                ("Saved — deck updated".to_string(), false)
-            }
-            Err(e) => (e, true),
+    fn install_plugin(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: true,
+            multiple: false,
+            prompt: Some("Install".into()),
         });
-        cx.notify();
+        let dir = self.plugins_dir.clone();
+        cx.spawn(async move |this: WeakEntity<Editor>, cx: &mut AsyncApp| {
+            let Ok(Ok(Some(paths))) = rx.await else { return };
+            let Some(src) = paths.into_iter().next() else { return };
+            let res = opendeck_core::plugins::install(&src, &dir);
+            let _ = this.update(cx, |ed, cx| {
+                ed.status = Some(match res {
+                    Ok(p) => {
+                        ed.host.send_plugin(Cmd::Rescan);
+                        (format!("Installed {}", p.file_name().unwrap_or_default().to_string_lossy()), false)
+                    }
+                    Err(e) => (format!("Install failed: {e:#}"), true),
+                });
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
-    fn revert(&mut self, cx: &mut Context<Self>) {
-        self.base = self.host.profile();
-        self.draft = self.base.clone();
-        self.page = self.page.min(self.draft.pages.len().saturating_sub(1));
-        self.sel = None;
-        self.sync_inputs(cx);
-        self.status = None;
-        cx.notify();
+    fn open_inspector(&mut self, cx: &mut Context<Self>) {
+        let (Some(web), Some(sel)) = (&self.web, self.sel) else { return };
+        let url = format!("{web}/pi?context={}&token={}", context(self.page, sel), self.host.token);
+        cx.open_url(&url);
     }
 
     // ---- rendering -------------------------------------------------------------------------
 
-    fn key_cell(&self, i: usize, cx: &mut Context<Self>) -> impl IntoElement {
-        let key = self.draft.key(self.page, i);
+    /// The key face exactly as the device draws it (cached until the key or host state changes).
+    fn face(&mut self, i: usize) -> Option<Arc<Image>> {
+        let cfg = self.draft.key(self.page, i)?;
+        let ctx = context(self.page, i);
+        let sig = format!("{}|{}|{}", ctx, self.host.version.load(Ordering::SeqCst), serde_json::to_string(cfg).unwrap_or_default());
+        if let Some((s, img)) = self.faces.get(&i) {
+            if *s == sig {
+                return Some(img.clone());
+            }
+        }
+        let png = render::encode_png(&self.host.render_cfg(Some(cfg), &ctx, FACE_PX));
+        let img = Arc::new(Image::from_bytes(ImageFormat::Png, png));
+        self.faces.insert(i, (sig, img.clone()));
+        Some(img)
+    }
+
+    fn key_cell(&mut self, i: usize, cx: &mut Context<Self>) -> impl IntoElement {
         let selected = self.sel == Some(i);
         let page = self.page;
+        let face = self.face(i);
+        let name: SharedString = self.draft.key(page, i).map(|k| if k.label.is_empty() { format!("Key {}", i + 1) } else { k.label.replace('\n', " ") }).unwrap_or_default().into();
         let mut d = div()
             .id(("cell", i))
-            .size(px(CELL))
-            .rounded_lg()
-            .flex()
-            .items_center()
-            .justify_center()
-            .px_1()
-            .text_sm()
+            .size(px(KEY))
+            .flex_none()
+            .rounded(px(14.))
             .overflow_hidden()
-            .cursor_pointer()
+            .bg(rgb(KEY_EMPTY))
             .border_2()
-            .border_color(if selected { rgb(0xffffff) } else { rgba(0x00000000) })
+            .border_color(if selected { rgb(ACCENT) } else { rgb(0x2a2a2a) })
+            .cursor_pointer()
+            .when(!selected, |d| d.hover(|s| s.border_color(rgb(0x555555))))
+            .drag_over::<DragAction>(|s, _, _, _| s.border_color(rgb(ACCENT)).bg(rgb(0x1c2740)))
+            .drag_over::<DragKey>(|s, _, _, _| s.border_color(rgb(ACCENT)))
+            .on_drop(cx.listener(move |this, d: &DragAction, _, cx| this.assign(i, d, cx)))
+            .on_drop(cx.listener(move |this, d: &DragKey, _, cx| this.move_key(d.index, i, cx)))
             .on_click(cx.listener(move |this, _, _, cx| this.select_key(page, Some(i), cx)));
-        d = match key {
-            Some(k) => d
-                .bg(rgb(rgb_of(k.color)))
-                .text_color(if luma(k.color) > 140.0 { rgb(0x000000) } else { rgb(0xffffff) })
-                .child(k.label.replace('\n', " ")),
-            None => d.bg(rgb(0x11141a)).text_color(rgb(MUTED)).child("+"),
-        };
+        if let Some(face) = face {
+            d = d
+                .on_drag(DragKey { index: i, name }, |d: &DragKey, _, _, cx| cx.new(|_| d.clone()))
+                .child(img(face).size_full());
+        }
         d
     }
 
-    fn left_column(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let query = self.search.read(cx).text().to_string();
-        let hits = self.draft.search(&query);
-        let mut col = div()
-            .id("left")
-            .w(px(270.))
-            .flex_none()
-            .h_full()
-            .bg(rgb(PANEL))
-            .border_r_1()
-            .border_color(rgb(LINE))
-            .p_3()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .overflow_y_scroll()
-            .child(self.search.clone());
-
-        if !query.trim().is_empty() {
-            col = col.child(div().text_xs().text_color(rgb(MUTED)).child(format!("{} result(s)", hits.len())));
-            for (n, h) in hits.into_iter().enumerate() {
-                let (page, key) = (h.page, h.key);
-                col = col.child(
-                    div()
-                        .id(("hit", n))
-                        .p_2()
-                        .rounded_md()
-                        .bg(rgb(CARD))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(rgb(0x1d2330)))
-                        .on_click(cx.listener(move |this, _, _, cx| match key {
-                            Some(k) => this.select_key(page, Some(k), cx),
-                            None => this.select_page(page, cx),
-                        }))
-                        .child(div().text_sm().child(h.title))
-                        .child(div().text_xs().text_color(rgb(MUTED)).child(h.detail)),
-                );
-            }
-            return col;
-        }
-
-        col = col.child(div().text_xs().text_color(rgb(MUTED)).child("PAGES"));
-        for (i, p) in self.draft.pages.iter().enumerate() {
-            let active = i == self.page;
-            col = col.child(
-                div()
-                    .id(("page", i))
-                    .px_3()
-                    .py_2()
-                    .rounded_md()
-                    .bg(rgb(if active { ACCENT } else { CARD }))
-                    .cursor_pointer()
-                    .flex()
-                    .justify_between()
-                    .on_click(cx.listener(move |this, _, _, cx| this.select_page(i, cx)))
-                    .child(div().text_sm().child(p.name.clone()))
-                    .child(div().text_xs().opacity(0.7).child(format!("{} keys", p.keys.len()))),
-            );
-        }
-        col.child(
-            div()
-                .flex()
-                .flex_wrap()
-                .gap_2()
-                .child(button("add-page", "+ Page", false).on_click(cx.listener(|this, _, _, cx| this.add_page(cx))))
-                .child(button("del-page", "Delete", false).on_click(cx.listener(|this, _, _, cx| this.delete_page(cx))))
-                .child(button("pg-up", "↑", false).on_click(cx.listener(|this, _, _, cx| this.move_page(-1, cx))))
-                .child(button("pg-dn", "↓", false).on_click(cx.listener(|this, _, _, cx| this.move_page(1, cx)))),
-        )
-        .child(
-            button("show-dev", "Show this page on device", false).on_click(cx.listener(|this, _, _, cx| {
-                this.host.set_page(this.page);
-                this.status = Some(("Page shown on device (save first to include edits)".into(), false));
-                cx.notify();
-            })),
-        )
-    }
-
-    fn center(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let (cols, rows, strip) = (self.draft.cols, self.draft.rows, self.draft.strip);
-        let grid_keys = cols * rows;
-        let mut grid = div().flex().flex_col().gap_2();
-        for r in 0..rows {
-            let mut row = div().flex().gap_2();
-            for c in 0..cols {
-                row = row.child(self.key_cell(r * cols + c, cx));
-            }
-            grid = grid.child(row);
-        }
-        let mut strip_col = div().flex().flex_col().gap_2().ml_4().pl_4().border_l_1().border_color(rgb(LINE));
-        for n in 0..strip {
-            strip_col = strip_col.child(self.key_cell(grid_keys + n, cx));
-        }
-        div()
-            .id("center")
-            .flex_1()
-            .h_full()
-            .p_5()
-            .flex()
-            .flex_col()
-            .gap_4()
-            .overflow_y_scroll()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .child(div().text_sm().text_color(rgb(MUTED)).child("Page name"))
-                    .child(div().w(px(260.)).child(self.page_name.clone())),
-            )
-            .child(div().flex().child(grid).when(strip > 0, |d| d.child(strip_col)))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .text_sm()
-                    .text_color(rgb(MUTED))
-                    .child(format!("Side strip keys: {}", strip))
-                    .child(button("strip-", "−", false).on_click(cx.listener(|this, _, _, cx| this.change_strip(-1, cx))))
-                    .child(button("strip+", "+", false).on_click(cx.listener(|this, _, _, cx| this.change_strip(1, cx))))
-                    .child("(Mirabox HSV293S: 3)"),
-            )
-    }
-
-    fn inspector(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut panel = div()
-            .id("right")
-            .w(px(330.))
-            .flex_none()
-            .h_full()
-            .bg(rgb(PANEL))
-            .border_l_1()
-            .border_color(rgb(LINE))
-            .p_4()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .overflow_y_scroll();
-
-        let Some(sel) = self.sel else {
-            return panel.child(div().text_sm().text_color(rgb(MUTED)).child("Select a key to edit it, or search to jump to one."));
-        };
-        let grid_keys = self.draft.cols * self.draft.rows;
-        let title = if sel >= grid_keys { format!("Strip key {}", sel - grid_keys + 1) } else { format!("Key {}", sel + 1) };
-        panel = panel.child(div().text_lg().child(title));
-
-        let Some(key) = self.selected().cloned() else {
-            return panel
-                .child(div().text_sm().text_color(rgb(MUTED)).child("This key is empty."))
-                .child(button("create", "+ Create key", true).on_click(cx.listener(|this, _, _, cx| this.create_key(cx))));
-        };
-
-        let caption = |t: &str| div().text_xs().text_color(rgb(MUTED)).child(t.to_string());
-        panel = panel.child(caption("LABEL")).child(self.label.clone()).child(caption("COLOR"));
-
-        let mut sw = div().flex().flex_wrap().gap_2();
-        for (n, c) in PALETTE.iter().enumerate() {
-            let col = [(c >> 16) as u8, (c >> 8) as u8, *c as u8];
-            sw = sw.child(
-                div()
-                    .id(("sw", n))
-                    .size(px(26.))
-                    .rounded_md()
-                    .bg(rgb(*c))
-                    .border_2()
-                    .border_color(if key.color == col { rgb(0xffffff) } else { rgb(LINE) })
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| this.set_color(col, cx))),
-            );
-        }
-        panel = panel.child(sw).child(self.hex.clone()).child(caption("ICON IMAGE")).child(self.icon.clone()).child(caption("ACTION"));
-
-        let kind = Kind::of(&key.action);
-        let mut chips = div().flex().flex_wrap().gap_2();
-        for (n, (k, name)) in KINDS.iter().enumerate() {
-            let k = *k;
-            chips = chips.child(button(("kind", n), *name, kind == k).on_click(cx.listener(move |this, _, _, cx| this.set_kind(k, cx))));
-        }
-        panel = panel.child(chips);
-
-        if kind.has_text() {
-            let hint = match kind {
-                Kind::Url => "https://… or mailto:…",
-                Kind::Hotkey => "e.g. cmd+shift+4, ctrl+c, f5 (macOS/Windows)",
-                _ => "shell command (runs on this PC)",
-            };
-            panel = panel.child(caption(hint)).child(self.value.clone());
-        }
-        if let Action::Page { page: target } = key.action {
-            let mut pg = div().flex().flex_wrap().gap_2();
-            for (i, p) in self.draft.pages.iter().enumerate() {
-                pg = pg.child(button(("target", i), p.name.clone(), i == target).on_click(cx.listener(move |this, _, _, cx| this.set_target_page(i, cx))));
-            }
-            panel = panel.child(pg);
-        }
-        panel
-            .child(div().text_xs().text_color(rgb(MUTED)).child(describe(&key.action, &self.draft.pages)))
-            .child(button("del-key", "Delete key", false).text_color(rgb(DANGER)).on_click(cx.listener(|this, _, _, cx| this.delete_key(cx))))
-    }
-}
-
-impl Render for Editor {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let dirty = self.dirty();
+    fn header(&mut self, _cx: &mut Context<Self>) -> impl IntoElement {
         let state = self.host.state();
-        let devices = if state.devices.is_empty() { "No deck connected".to_string() } else { state.devices.join(", ") };
-        let status = self.status.clone();
-
-        let header = div()
+        let device = if state.devices.is_empty() { "No device connected".to_string() } else { state.devices.join(", ") };
+        let saving = if let Some((msg, err)) = self.status.clone() {
+            div().text_sm().text_color(rgb(if err { DANGER } else { 0x4cc38a })).child(msg)
+        } else if self.draft != self.base {
+            div().text_sm().text_color(rgb(MUTED)).child("Saving…")
+        } else {
+            div().text_sm().text_color(rgb(MUTED)).child("All changes saved")
+        };
+        div()
             .flex()
             .items_center()
-            .justify_between()
+            .gap_4()
             .px_4()
-            .py_3()
+            .h(px(52.))
+            .flex_none()
+            .bg(rgb(HEADER))
             .border_b_1()
             .border_color(rgb(LINE))
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap_4()
-                    .child(div().text_lg().child("OpenDeckOS"))
-                    .child(div().text_sm().text_color(rgb(MUTED)).child(devices)),
+                    .gap_2()
+                    .px_3()
+                    .py_1()
+                    .rounded_md()
+                    .bg(rgb(0x262626))
+                    .child(div().size(px(10.)).rounded_full().bg(rgb(if state.devices.is_empty() { 0x555555 } else { 0x4cc38a })))
+                    .child(div().text_sm().child(device)),
             )
+            .child(div().text_sm().text_color(rgb(MUTED)).child(format!("Profile: {}", self.draft.name)))
+            .child(div().flex_1())
+            .child(saving)
+            .child(div().w(px(260.)).child(self.search.clone()))
+    }
+
+    fn canvas(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let query = self.search.read(cx).text().to_string();
+        let base = div().id("canvas").flex_1().min_h_0().bg(rgb(CANVAS)).overflow_y_scroll();
+        if !query.trim().is_empty() {
+            return base.p_5().child(self.search_results(&query, cx)).into_any_element();
+        }
+        let (cols, rows, strip) = (self.draft.cols, self.draft.rows, self.draft.strip);
+        let grid_keys = cols * rows;
+        let mut grid = div().flex().flex_col().gap(px(14.));
+        for r in 0..rows {
+            let mut row = div().flex().gap(px(14.));
+            for c in 0..cols {
+                row = row.child(self.key_cell(r * cols + c, cx));
+            }
+            grid = grid.child(row);
+        }
+        let mut deck = div().flex().p(px(22.)).rounded(px(26.)).bg(rgb(0x0b0b0b)).border_1().border_color(rgb(0x2c2c2c)).child(grid);
+        if strip > 0 {
+            let mut col = div().flex().flex_col().gap(px(14.)).ml(px(22.)).pl(px(22.)).border_l_1().border_color(rgb(0x2c2c2c));
+            for n in 0..strip {
+                col = col.child(self.key_cell(grid_keys + n, cx));
+            }
+            deck = deck.child(col);
+        }
+        base.flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap_5()
+            .p_6()
+            .child(deck)
+            .child(self.page_bar(cx))
+            .into_any_element()
+    }
+
+    fn page_bar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let n = self.draft.pages.len();
+        let page = self.page;
+        let mut dots = div().flex().items_center().gap_2();
+        for i in 0..n {
+            dots = dots.child(
+                div()
+                    .id(("dot", i))
+                    .size(px(if i == page { 10. } else { 8. }))
+                    .rounded_full()
+                    .bg(rgb(if i == page { FG } else { 0x555555 }))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| this.select_page(i, cx))),
+            );
+        }
+        let strip = self.draft.strip;
+        div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap_3()
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap_3()
-                    .when_some(status, |d, (msg, err)| d.child(div().text_sm().text_color(rgb(if err { DANGER } else { OK })).child(msg)))
-                    .when(dirty, |d| d.child(div().text_sm().text_color(rgb(0xc89614)).child("Unsaved changes")))
-                    .child(button("revert", "Revert", false).on_click(cx.listener(|this, _, _, cx| this.revert(cx))))
-                    .child(button("save", "Save", dirty).on_click(cx.listener(|this, _, _, cx| this.save(cx)))),
-            );
+                    .child(button("prev", "‹", false).on_click(cx.listener(move |this, _, _, cx| this.select_page((page + n - 1) % n, cx))))
+                    .child(dots)
+                    .child(button("next", "›", false).on_click(cx.listener(move |this, _, _, cx| this.select_page((page + 1) % n, cx))))
+                    .child(button("add-page", "+ Page", false).on_click(cx.listener(|this, _, _, cx| this.add_page(cx)))),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .text_sm()
+                    .text_color(rgb(MUTED))
+                    .child(div().w(px(180.)).child(self.page_name.clone()))
+                    .child(button("pg-left", "◀ Move", false).on_click(cx.listener(|this, _, _, cx| this.move_page(-1, cx))))
+                    .child(button("pg-right", "Move ▶", false).on_click(cx.listener(|this, _, _, cx| this.move_page(1, cx))))
+                    .child(button("del-page", "Delete page", false).text_color(rgb(DANGER)).on_click(cx.listener(|this, _, _, cx| this.delete_page(cx))))
+                    .child(div().w(px(12.)))
+                    .child(format!("Side keys: {strip}"))
+                    .child(button("strip-", "−", false).on_click(cx.listener(|this, _, _, cx| this.change_strip(-1, cx))))
+                    .child(button("strip+", "+", false).on_click(cx.listener(|this, _, _, cx| this.change_strip(1, cx)))),
+            )
+    }
 
+    fn search_results(&mut self, query: &str, cx: &mut Context<Self>) -> impl IntoElement {
+        let hits = self.draft.search(query);
+        let mut col = div().flex().flex_col().gap_2().w_full().max_w(px(640.));
+        col = col.child(caption(&format!("{} result(s)", hits.len())));
+        for (n, h) in hits.into_iter().enumerate() {
+            let (page, key) = (h.page, h.key);
+            col = col.child(
+                div()
+                    .id(("hit", n))
+                    .p_3()
+                    .rounded_md()
+                    .bg(rgb(PANEL))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(HOVER)))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.search.update(cx, |i, cx| i.set_text("", cx));
+                        window.blur();
+                        match key {
+                            Some(k) => this.select_key(page, Some(k), cx),
+                            None => this.select_page(page, cx),
+                        }
+                    }))
+                    .child(div().text_sm().child(h.title))
+                    .child(caption(&h.detail)),
+            );
+        }
+        col
+    }
+
+    fn sidebar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let q = self.filter.read(cx).text().trim().to_lowercase();
+        let matches = |cat: &str, name: &str| q.is_empty() || name.to_lowercase().contains(&q) || cat.to_lowercase().contains(&q);
+        let cat = self.host.catalog();
+
+        // (category, icon, warning, rows); a row is (action, icon, fallback glyph, tooltip)
+        type Row = (DragAction, Option<PathBuf>, &'static str, String);
+        type Group = (String, Option<PathBuf>, Option<String>, Vec<Row>);
+        let mut groups: Vec<Group> = vec![];
+        for group in ["System", "Navigation"] {
+            let rows: Vec<Row> = BUILTINS
+                .iter()
+                .filter(|b| b.3 == group && matches(group, b.1))
+                .map(|b| (DragAction { kind: b.0, plugin_action: None, name: b.1.into() }, None, b.2, String::new()))
+                .collect();
+            groups.push((group.to_string(), None, None, rows));
+        }
+        for p in &cat.plugins {
+            let warn = match &p.launch {
+                Launch::Unsupported(why) => Some(why.clone()),
+                _ => None,
+            };
+            let rows = p
+                .actions
+                .iter()
+                .filter(|a| matches(&p.category, &a.name))
+                .map(|a| (DragAction { kind: Kind::Plugin, plugin_action: Some(a.uuid.clone()), name: a.name.clone().into() }, a.icon.clone(), "•", a.tooltip.clone()))
+                .collect();
+            groups.push((p.category.clone(), p.icon.clone(), warn, rows));
+        }
+
+        let mut list = div().id("actions").flex_1().min_h_0().overflow_y_scroll().flex().flex_col().pb_3();
+        for (gi, (name, icon, warn, rows)) in groups.into_iter().enumerate() {
+            if rows.is_empty() {
+                continue;
+            }
+            let open = !self.collapsed.contains(&name) || !q.is_empty();
+            let key = name.clone();
+            list = list.child(
+                div()
+                    .id(("cat", gi))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_3()
+                    .py_2()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(HOVER)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !this.collapsed.remove(&key) {
+                            this.collapsed.insert(key.clone());
+                        }
+                        cx.notify();
+                    }))
+                    .child(div().w(px(12.)).text_xs().text_color(rgb(MUTED)).child(if open { "▾" } else { "▸" }))
+                    .when_some(icon, |d, p| d.child(img(p).size(px(18.)).flex_none()))
+                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(name)),
+            );
+            if let Some(w) = warn {
+                list = list.child(div().px_3().pl(px(34.)).pb_1().text_xs().text_color(rgb(WARN)).child(w));
+            }
+            if !open {
+                continue;
+            }
+            for (ri, (drag, icon, g, tip)) in rows.into_iter().enumerate() {
+                let click = drag.clone();
+                list = list.child(
+                    div()
+                        .id(("act", gi * 1000 + ri))
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .pl(px(30.))
+                        .pr_3()
+                        .py(px(6.))
+                        .cursor_grab()
+                        .hover(|s| s.bg(rgb(HOVER)))
+                        .on_drag(drag.clone(), |d: &DragAction, _, _, cx| cx.new(|_| d.clone()))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(i) = this.sel {
+                                this.assign(i, &click, cx);
+                            }
+                        }))
+                        .child(icon_or_glyph(icon, g, 28.))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .min_w_0()
+                                .child(div().text_sm().child(drag.name.clone()))
+                                .when(!tip.is_empty(), |d| d.child(div().text_xs().text_color(rgb(MUTED)).truncate().child(tip))),
+                        ),
+                );
+            }
+        }
+        for (dir, err) in &cat.errors {
+            list = list.child(div().px_3().py_1().text_xs().text_color(rgb(DANGER)).child(format!("{}: {err}", dir.file_name().unwrap_or_default().to_string_lossy())));
+        }
+
+        let dir = self.plugins_dir.clone();
+        div()
+            .w(px(300.))
+            .flex_none()
+            .h_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(SIDEBAR))
+            .border_l_1()
+            .border_color(rgb(LINE))
+            .child(div().p_3().child(self.filter.clone()))
+            .child(list)
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .p_3()
+                    .border_t_1()
+                    .border_color(rgb(LINE))
+                    .child(button("install", "Install plugin…", true).on_click(cx.listener(|this, _, _, cx| this.install_plugin(cx))))
+                    .child(button("plugins-dir", "Folder", false).on_click(move |_, _, _| {
+                        let _ = std::fs::create_dir_all(&dir);
+                        let _ = open::that(&dir);
+                    })),
+            )
+    }
+
+    fn inspector(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let panel = div()
+            .id("inspector")
+            .h(px(290.))
+            .flex_none()
+            .bg(rgb(PANEL))
+            .border_t_1()
+            .border_color(rgb(LINE))
+            .p_4()
+            .overflow_y_scroll();
+        let Some(sel) = self.sel else {
+            return panel.child(caption("Select a key, or drag an action from the list on the right onto a key.")).into_any_element();
+        };
+        let grid_keys = self.draft.cols * self.draft.rows;
+        let where_ = if sel >= grid_keys { format!("Side key {}", sel - grid_keys + 1) } else { format!("Key {}", sel + 1) };
+        let Some(key) = self.selected().cloned() else {
+            return panel.child(div().text_sm().child(where_)).child(caption("Empty — drag an action here, or click one in the list.")).into_any_element();
+        };
+
+        let cat = self.host.catalog();
+        let kind = Kind::of(&key.action);
+        let (title, subtitle, icon, glyph_txt, plugin_def) = match &key.action {
+            Action::Plugin { uuid, .. } => match cat.action(uuid) {
+                Some((p, a)) => (a.name.clone(), p.name.clone(), a.icon.clone(), "•", Some(a.clone())),
+                None => (uuid.clone(), "Plugin not installed".to_string(), None, "?", None),
+            },
+            a => {
+                let (n, g) = Kind::of(a).builtin().unwrap_or(("No action", "·"));
+                (n.to_string(), "OpenDeckOS".to_string(), None, g, None)
+            }
+        };
+
+        // Left: what the key looks like.
+        let mut sw = div().flex().flex_wrap().gap_1();
+        for (n, c) in PALETTE.iter().enumerate() {
+            let col = [(c >> 16) as u8, (c >> 8) as u8, *c as u8];
+            sw = sw.child(
+                div()
+                    .id(("sw", n))
+                    .size(px(20.))
+                    .rounded_md()
+                    .bg(rgb(*c))
+                    .border_2()
+                    .border_color(if key.color == col { rgb(0xffffff) } else { rgb(0x444444) })
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_color(col, cx))),
+            );
+        }
+        let left = div()
+            .w(px(360.))
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(caption("TITLE"))
+            .child(self.label.clone())
+            .child(caption("BACKGROUND"))
+            .child(div().flex().gap_2().items_center().child(sw).child(div().w(px(96.)).child(self.hex.clone())))
+            .child(caption("IMAGE"))
+            .child(self.icon.clone());
+
+        // Right: what the key does.
+        let mut right = div().flex_1().min_w_0().flex().flex_col().gap_2();
+        if kind.has_text() {
+            let hint = match kind {
+                Kind::Url => "URL (https://… or mailto:…)",
+                Kind::Hotkey => "Keys, e.g. cmd+shift+4, ctrl+c, f5",
+                _ => "Command (runs on this computer)",
+            };
+            right = right.child(caption(hint)).child(self.value.clone());
+        }
+        if let Action::Page { page: target } = key.action {
+            let mut pg = div().flex().flex_wrap().gap_2();
+            for (i, p) in self.draft.pages.iter().enumerate() {
+                pg = pg.child(button(("target", i), p.name.clone(), i == target).on_click(cx.listener(move |this, _, _, cx| this.set_target_page(i, cx))));
+            }
+            right = right.child(caption("GO TO")).child(pg);
+        }
+        if let Action::Plugin { settings, .. } = &key.action {
+            match &plugin_def {
+                Some(a) => {
+                    if !a.tooltip.is_empty() {
+                        right = right.child(div().text_sm().text_color(rgb(MUTED)).child(a.tooltip.clone()));
+                    }
+                    if a.pi.is_some() && self.web.is_some() {
+                        right = right.child(
+                            div().flex().child(button("pi", "Open action settings ↗", true).on_click(cx.listener(|this, _, _, cx| this.open_inspector(cx)))),
+                        );
+                    } else if a.pi.is_none() {
+                        right = right.child(caption("This action has no settings."));
+                    }
+                    let mut s = serde_json::to_string(settings).unwrap_or_default();
+                    if s.len() > 300 {
+                        s = format!("{}…", s.chars().take(300).collect::<String>());
+                    }
+                    right = right.child(caption("SETTINGS")).child(div().text_xs().text_color(rgb(MUTED)).font_family("monospace").child(s));
+                }
+                None => right = right.child(div().text_sm().text_color(rgb(WARN)).child("Install the plugin that provides this action to use it.")),
+            }
+        } else {
+            right = right.child(caption(&describe(&key.action, &self.draft.pages)));
+        }
+
+        panel
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(icon_or_glyph(icon, glyph_txt, 32.))
+                    .child(div().flex().flex_col().child(div().text_base().font_weight(FontWeight::SEMIBOLD).child(title)).child(caption(&format!("{subtitle} · {where_}"))))
+                    .child(div().flex_1())
+                    .child(button("del-key", "Delete", false).text_color(rgb(DANGER)).on_click(cx.listener(|this, _, _, cx| this.delete_key(cx)))),
+            )
+            .child(div().flex().gap_6().child(left).child(right))
+            .into_any_element()
+    }
+}
+
+impl Render for Editor {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .size_full()
-            .bg(rgb(BG))
+            .bg(rgb(CANVAS))
             .text_color(rgb(FG))
             .flex()
             .flex_col()
-            .child(header)
-            .child(div().flex().flex_1().min_h_0().child(self.left_column(cx)).child(self.center(cx)).child(self.inspector(cx)))
-            .child(div().px_4().py_1().border_t_1().border_color(rgb(LINE)).text_xs().text_color(rgb(MUTED)).child(self.remote.clone()))
+            .child(self.header(cx))
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .child(div().flex_1().min_w_0().flex().flex_col().child(self.canvas(cx)).child(self.inspector(cx)))
+                    .child(self.sidebar(cx)),
+            )
+            .child(div().px_4().py_1().flex_none().bg(rgb(HEADER)).border_t_1().border_color(rgb(LINE)).text_xs().text_color(rgb(MUTED)).child(self.remote.clone()))
     }
 }

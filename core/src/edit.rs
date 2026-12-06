@@ -20,6 +20,7 @@ pub fn describe(a: &Action, pages: &[Page]) -> String {
         Action::Page { page } => format!("Go to page {}", pages.get(*page).map(|p| p.name.as_str()).unwrap_or("?")),
         Action::NextPage => "Next page".into(),
         Action::PrevPage => "Previous page".into(),
+        Action::Plugin { uuid, .. } => format!("Plugin {uuid}"),
     }
 }
 

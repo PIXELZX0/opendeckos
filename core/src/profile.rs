@@ -14,7 +14,17 @@ pub enum Action {
     /// Go to the next / previous page (wraps around).
     NextPage,
     PrevPage,
+    /// An action provided by an installed Stream Deck SDK plugin (`*.sdPlugin`).
+    Plugin {
+        uuid: String,
+        #[serde(default = "empty_settings")]
+        settings: serde_json::Value,
+    },
     None,
+}
+
+fn empty_settings() -> serde_json::Value {
+    serde_json::json!({})
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -105,13 +115,14 @@ impl Profile {
                 }
                 match &k.action {
                     Action::Page { page } if *page >= self.pages.len() => {
-                        return Err(format!("key {} links to missing page {}", k.index, page));
+                        return Err(format!("key {} links to missing page {}", k.index + 1, page + 1));
                     }
-                    Action::Hotkey { keys } => {
-                        crate::hotkey::parse(keys).map_err(|e| format!("key {}: {e}", k.index))?;
+                    // Empty values are allowed (a key just placed and not filled in yet); they do nothing.
+                    Action::Hotkey { keys } if !keys.trim().is_empty() => {
+                        crate::hotkey::parse(keys).map_err(|e| format!("key {}: {e}", k.index + 1))?;
                     }
-                    Action::OpenUrl { url } if !crate::actions::url_allowed(url) => {
-                        return Err(format!("key {}: URL scheme not allowed", k.index));
+                    Action::OpenUrl { url } if !url.trim().is_empty() && !crate::actions::url_allowed(url) => {
+                        return Err(format!("key {}: URL scheme not allowed", k.index + 1));
                     }
                     _ => {}
                 }
@@ -172,6 +183,10 @@ mod tests {
         let mut p = Profile::default();
         p.pages[0].keys[0].action = Action::OpenUrl { url: "file:///x".into() };
         assert!(p.validate().is_err());
+        // A freshly placed, still empty key must not block saving.
+        p.pages[0].keys[0].action = Action::OpenUrl { url: "".into() };
+        p.pages[0].keys[1].action = Action::Hotkey { keys: " ".into() };
+        assert!(p.validate().is_ok());
     }
     #[test]
     fn lookup() {

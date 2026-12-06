@@ -1,6 +1,6 @@
 use crate::device::{self, Deck};
 use crate::host::Host;
-use crate::render;
+use crate::host::context;
 use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -23,7 +23,7 @@ fn redraw(host: &Host, d: &mut Open) -> anyhow::Result<()> {
         if i >= grid && profile.strip == 0 && profile.key(page, i).is_none() {
             continue;
         }
-        let img = render::render_key(profile.key(page, i), size);
+        let img = host.render_cfg(profile.key(page, i), &context(page, i), size);
         d.deck.set_key_image(i, &img)?;
     }
     d.deck.flush()
@@ -57,7 +57,14 @@ pub fn run(host: Arc<Host>) {
                     open.insert(id, o);
                 }
             }
-            host.set_devices(open.values().map(|o| format!("{} {}", o.deck.info().vendor, o.deck.info().name)).collect());
+            host.set_devices(
+                open.values()
+                    .map(|o| {
+                        let i = o.deck.info();
+                        if i.name.starts_with(i.vendor) { i.name.clone() } else { format!("{} {}", i.vendor, i.name) }
+                    })
+                    .collect(),
+            );
         }
 
         let mut dead = vec![];
@@ -65,8 +72,11 @@ pub fn run(host: Arc<Host>) {
             match o.deck.read_keys(20) {
                 Ok(Some(states)) => {
                     for (i, down) in states.iter().enumerate() {
-                        if *down && !o.prev.get(i).copied().unwrap_or(false) {
+                        let was = o.prev.get(i).copied().unwrap_or(false);
+                        if *down && !was {
                             host.press(i);
+                        } else if !*down && was {
+                            host.release(i);
                         }
                     }
                     o.prev = states;

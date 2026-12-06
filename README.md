@@ -76,9 +76,27 @@ cargo run -p opendeckos                 # GPUI 데스크톱 앱 (OPENDECK_LAN=1 
 - `ios/`는 Swift 툴체인이 없는 Linux에서 작성해 **컴파일·실행 검증을 못 함**. Xcode에서 첫 빌드 시 오류가 날 수 있음.
 
 ## 편집기 (GPUI)
-`cargo run -p opendeckos` 로 열립니다. 왼쪽에서 페이지 추가/삭제/순서 변경/이름 변경, 위쪽 검색창으로 **모든 페이지의 라벨·동작·페이지명 검색** 후 클릭하면 해당 키로 이동합니다.
-가운데 격자에서 키를 선택하면 오른쪽에서 라벨(한글 IME 입력 지원)·색·아이콘·동작을 편집합니다. **Save**를 눌러야 장치에 반영되고 검증 오류는 상단에 표시됩니다.
+`cargo run -p opendeckos` 로 열립니다. Stream Deck 앱과 같은 배치입니다.
+- **가운데**: 장치 모양의 키 캔버스. 키에는 장치에 그려지는 그림이 그대로 보입니다(플러그인 아이콘·제목 포함). 키를 끌어 다른 칸에 놓으면 위치가 바뀝니다.
+- **오른쪽**: 동작 목록(System, Navigation, 설치된 플러그인별 분류). 검색 가능. 동작을 **키로 끌어다 놓거나**, 키를 선택한 뒤 동작을 클릭하면 배치됩니다.
+- **아래**: 선택한 키 설정(제목·배경색·이미지, 동작별 값). 플러그인 동작은 "Open action settings"로 플러그인 설정 화면(Property Inspector)을 브라우저에서 엽니다.
+- 캔버스 아래 `‹ • • ›`로 페이지 이동(장치도 같이 바뀜), `+ Page`, 이름 변경·순서·삭제, 세로 띠 키 수.
+- 위쪽 검색창: **모든 페이지의 라벨·동작·페이지명 검색**.
+- 변경은 **자동 저장**됩니다. 검증 오류는 상단에 표시되고 고칠 때까지 저장되지 않습니다.
 페이지 삭제·이동 시 다른 키의 "페이지 이동" 링크는 같은 페이지를 가리키도록 자동 보정됩니다.
+
+## Elgato Stream Deck 플러그인
+Stream Deck SDK 플러그인(`*.sdPlugin`)을 그대로 실행합니다. 앱의 **Install plugin…** 또는
+`opendeckd --install-plugin 파일.streamDeckPlugin`(폴더도 가능)으로 설치 → `~/.opendeckos/plugins/`.
+- 실행: Node.js 플러그인(`CodePath`가 `.js` 또는 `Nodejs` 항목)은 시스템 `node`로 실행(`OPENDECK_NODE`로 경로 지정 가능), 네이티브 실행 파일은 직접 실행.
+  **Node.js 설치 필요.** 예전 HTML 방식(`CodePath: *.html`) 플러그인은 미지원(목록에 경고 표시).
+- 지원 이벤트: `willAppear/willDisappear`, `keyDown/keyUp`, `didReceiveSettings`, `didReceiveGlobalSettings`, `deviceDidConnect`,
+  `propertyInspectorDidAppear/Disappear`, `sendToPlugin`; 명령: `setSettings/getSettings`, `setGlobalSettings/getGlobalSettings`,
+  `setTitle`, `setImage`(PNG/JPEG/SVG data URL), `setState`, `showOk/showAlert`, `openUrl`, `logMessage`, `sendToPropertyInspector`.
+- Stream Deck 7.1로 보고합니다(SDK v3 플러그인 요구사항). 다이얼/터치(`Encoder`) 동작, 멀티 액션, 프로필 전환, 리소스 저장은 아직 미지원.
+- 플러그인 로그: `<플러그인 폴더>/logs/` 및 `~/.opendeckos/logs/<uuid>.log`. 전역 설정: `~/.opendeckos/plugin-settings/`.
+- 검증: Elgato 공식 `@elgato/streamdeck` 3.0.7로 만든 테스트 플러그인으로 설치→키 입력→설정 저장→페이지 전환→설정 화면(헤드리스 Chrome)까지 확인.
+- 보안: 플러그인은 로그인 사용자 권한으로 실행되는 프로그램입니다. 신뢰하는 플러그인만 설치하세요. SDK 소켓·설정 화면은 루프백 전용.
 
 ## 개발 메모: 메모리가 적은 PC에서 빌드
 GPUI 앱(`-p opendeckos`)은 의존성이 매우 커서 RAM 12GB급 보드에서 컴파일 중 메모리가 바닥날 수 있습니다

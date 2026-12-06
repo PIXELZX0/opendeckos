@@ -1,9 +1,34 @@
 use crate::actions::{self, Outcome};
-use crate::profile::Profile;
+use crate::plugins::{Catalog, Cmd};
+use crate::profile::{Action, KeyCfg, Profile};
+use crate::render;
+use image::{DynamicImage, RgbImage};
 use serde::Serialize;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
-use tokio::sync::broadcast;
+use std::sync::{Arc, Mutex, OnceLock};
+use tokio::sync::{broadcast, mpsc::UnboundedSender};
+
+/// What a plugin changed on one of its keys at runtime (not saved in the profile).
+#[derive(Default, Clone)]
+pub struct Overlay {
+    pub title: Option<String>,
+    pub image: Option<Arc<DynamicImage>>,
+    pub state: usize,
+    /// Some(true) = showOk, Some(false) = showAlert, shown briefly.
+    pub flash: Option<bool>,
+}
+
+/// Stream Deck SDK "context": identifies one key position on one page.
+pub fn context(page: usize, index: usize) -> String {
+    format!("p{page}k{index}")
+}
+
+pub fn parse_context(ctx: &str) -> Option<(usize, usize)> {
+    let (p, k) = ctx.strip_prefix('p')?.split_once('k')?;
+    Some((p.parse().ok()?, k.parse().ok()?))
+}
 
 #[derive(Serialize, Clone)]
 pub struct KeyView {
@@ -34,6 +59,14 @@ pub struct Host {
     /// Bumped whenever the visible state changes; the hardware loop redraws on change.
     pub version: AtomicU64,
     pub changed: broadcast::Sender<()>,
+    overlays: Mutex<HashMap<String, Overlay>>,
+    catalog: Mutex<Arc<Catalog>>,
+    icons: Mutex<HashMap<PathBuf, Option<Arc<DynamicImage>>>>,
+    plugin_tx: OnceLock<UnboundedSender<Cmd>>,
+    /// Plugin keys currently held: key index -> context at press time.
+    held: Mutex<HashMap<usize, String>>,
+    /// Port of the Stream Deck SDK WebSocket (plugins and property inspectors), once started.
+    pub plugin_port: OnceLock<u16>,
 }
 
 impl Host {
@@ -45,7 +78,13 @@ impl Host {
             page: Mutex::new(0),
             devices: Mutex::new(vec![]),
             version: AtomicU64::new(1),
-            changed: broadcast::channel(16).0,
+            changed: broadcast::channel(64).0,
+            overlays: Mutex::new(HashMap::new()),
+            catalog: Mutex::new(Arc::new(Catalog::default())),
+            icons: Mutex::new(HashMap::new()),
+            plugin_tx: OnceLock::new(),
+            held: Mutex::new(HashMap::new()),
+            plugin_port: OnceLock::new(),
         }
     }
 
@@ -106,7 +145,18 @@ impl Host {
             page,
             page_name: pg.map(|x| x.name.clone()).unwrap_or_default(),
             keys: pg
-                .map(|x| x.keys.iter().map(|k| KeyView { index: k.index, label: k.label.clone(), color: k.color }).collect())
+                .map(|x| {
+                    x.keys
+                        .iter()
+                        .map(|k| {
+                            let mut label = k.label.clone();
+                            if label.is_empty() && matches!(k.action, Action::Plugin { .. }) {
+                                label = self.overlay(&context(page, k.index)).title.unwrap_or_default();
+                            }
+                            KeyView { index: k.index, label, color: k.color }
+                        })
+                        .collect()
+                })
                 .unwrap_or_default(),
             devices: self.devices.lock().unwrap().clone(),
         }
@@ -119,6 +169,12 @@ impl Host {
             p.key(self.page(), key).map(|k| k.action.clone())
         };
         let Some(action) = action else { return };
+        if let Action::Plugin { .. } = action {
+            let ctx = context(self.page(), key);
+            self.held.lock().unwrap().insert(key, ctx.clone());
+            self.send_plugin(Cmd::KeyDown(ctx));
+            return;
+        }
         match actions::run(&action) {
             Ok(Outcome::SwitchPage(n)) => self.set_page(n),
             Ok(Outcome::NextPage) => {
@@ -134,12 +190,105 @@ impl Host {
         }
     }
 
+    /// Key released (plugins get `keyUp`; built-in actions fire on press).
+    /// Uses the context from the press, so the right plugin gets keyUp even if the page changed meanwhile.
+    pub fn release(&self, key: usize) {
+        if let Some(ctx) = self.held.lock().unwrap().remove(&key) {
+            self.send_plugin(Cmd::KeyUp(ctx));
+        }
+    }
+
     /// Show `n` on the deck(s). Ignored if the page does not exist.
     pub fn set_page(&self, n: usize) {
         if n < self.profile.lock().unwrap().pages.len() {
             *self.page.lock().unwrap() = n;
             self.notify();
         }
+    }
+
+    // ---- plugins ------------------------------------------------------------------------------
+
+    pub fn catalog(&self) -> Arc<Catalog> {
+        self.catalog.lock().unwrap().clone()
+    }
+
+    pub fn set_catalog(&self, c: Catalog) {
+        *self.catalog.lock().unwrap() = Arc::new(c);
+        self.icons.lock().unwrap().clear();
+        self.notify();
+    }
+
+    pub fn connect_plugins(&self, tx: UnboundedSender<Cmd>) {
+        let _ = self.plugin_tx.set(tx);
+    }
+
+    /// Returns false when no plugin runtime is running.
+    pub fn send_plugin(&self, cmd: Cmd) -> bool {
+        self.plugin_tx.get().is_some_and(|tx| tx.send(cmd).is_ok())
+    }
+
+    pub fn overlay(&self, ctx: &str) -> Overlay {
+        self.overlays.lock().unwrap().get(ctx).cloned().unwrap_or_default()
+    }
+
+    pub fn update_overlay(&self, ctx: &str, f: impl FnOnce(&mut Overlay)) {
+        f(self.overlays.lock().unwrap().entry(ctx.to_string()).or_default());
+        self.notify();
+    }
+
+    pub fn clear_overlay(&self, ctx: &str) {
+        if self.overlays.lock().unwrap().remove(ctx).is_some() {
+            self.notify();
+        }
+    }
+
+    /// Store a plugin key's settings (from `setSettings`) and persist the profile.
+    pub fn set_key_settings(&self, ctx: &str, settings: serde_json::Value) -> bool {
+        let Some((page, index)) = parse_context(ctx) else { return false };
+        let mut p = self.profile.lock().unwrap();
+        let Some(k) = p.pages.get_mut(page).and_then(|pg| pg.keys.iter_mut().find(|k| k.index == index)) else { return false };
+        let Action::Plugin { settings: s, .. } = &mut k.action else { return false };
+        if *s == settings {
+            return true;
+        }
+        *s = settings;
+        if let Some(path) = &self.path {
+            if let Err(e) = p.save(path) {
+                eprintln!("saving plugin settings failed: {e:#}");
+            }
+        }
+        drop(p);
+        self.notify();
+        true
+    }
+
+    fn icon(&self, path: &Path) -> Option<Arc<DynamicImage>> {
+        if let Some(hit) = self.icons.lock().unwrap().get(path) {
+            return hit.clone();
+        }
+        let img = render::load_image(path).map(Arc::new);
+        self.icons.lock().unwrap().insert(path.to_path_buf(), img.clone());
+        img
+    }
+
+    /// Render `cfg` as it would appear at `ctx`, including plugin titles/images/state.
+    pub fn render_cfg(&self, cfg: Option<&KeyCfg>, ctx: &str, size: u32) -> RgbImage {
+        let Some(cfg) = cfg else { return render::render_key(None, size) };
+        let custom = cfg.icon.as_deref().and_then(|p| self.icon(Path::new(p)));
+        let Action::Plugin { uuid, .. } = &cfg.action else {
+            return render::compose(cfg.color, custom.as_deref(), &cfg.label, None, size);
+        };
+        let o = self.overlay(ctx);
+        let cat = self.catalog();
+        let state_img = cat.action(uuid).and_then(|(_, a)| a.states.get(o.state).or(a.states.first()).cloned().flatten().or(a.icon.clone()));
+        let image = o.image.clone().or(custom).or_else(|| state_img.and_then(|p| self.icon(&p)));
+        let title = if cfg.label.is_empty() { o.title.clone().unwrap_or_default() } else { cfg.label.clone() };
+        render::compose(cfg.color, image.as_deref(), &title, o.flash, size)
+    }
+
+    pub fn render_key(&self, page: usize, index: usize, size: u32) -> RgbImage {
+        let p = self.profile();
+        self.render_cfg(p.key(page, index), &context(page, index), size)
     }
 
     pub fn token_ok(&self, given: &str) -> bool {
@@ -194,5 +343,21 @@ mod tests {
         assert!(h.token_ok("abc"));
         assert!(!h.token_ok("abd"));
         assert!(!h.token_ok("ab"));
+    }
+    #[test]
+    fn plugin_title_overlay() {
+        let mut p = Profile::default();
+        p.pages[0].keys[0].action = Action::Plugin { uuid: "x.y.z".into(), settings: serde_json::json!({}) };
+        p.pages[0].keys[0].label = String::new();
+        let h = Host::new(p, "t".into());
+        assert!(!h.send_plugin(Cmd::KeyDown("p0k0".into())), "no runtime: not delivered");
+        h.press(0); // plugin key without runtime: no panic, no page change
+        assert_eq!(h.page(), 0);
+        h.update_overlay("p0k0", |o| o.title = Some("42".into()));
+        assert_eq!(h.state().keys[0].label, "42");
+        assert!(h.set_key_settings("p0k0", serde_json::json!({"a": 1})));
+        assert!(matches!(&h.profile().pages[0].keys[0].action, Action::Plugin { settings, .. } if settings["a"] == 1));
+        h.clear_overlay("p0k0");
+        assert_eq!(h.state().keys[0].label, "");
     }
 }
