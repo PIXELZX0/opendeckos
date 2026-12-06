@@ -2,6 +2,8 @@
 # Build "OpenDeck OS.app" (release) with its icon:  scripts/bundle-macos.sh  ->  target/release/OpenDeck OS.app
 #   UNIVERSAL=1  build arm64 + x86_64 and merge them (needs both rustup targets)
 #   DMG=1        also make target/release/OpenDeckOS-macos.dmg
+#   SIGN_IDENTITY="Developer ID Application: …"  sign with hardened runtime instead of ad hoc
+#   NOTARY_KEY / NOTARY_KEY_ID / NOTARY_ISSUER  App Store Connect API key (.p8 path): notarize and staple the DMG
 set -e
 cd "$(dirname "$0")/.."
 BIN=target/release/opendeckos
@@ -38,7 +40,11 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 PLIST
-codesign --force -s - "$APP" 2>/dev/null || true
+if [ -n "$SIGN_IDENTITY" ]; then
+  codesign --force --options runtime --timestamp -s "$SIGN_IDENTITY" "$APP"
+else
+  codesign --force -s - "$APP" 2>/dev/null || true
+fi
 echo "$APP"
 if [ -n "$DMG" ]; then
   STAGE=$(mktemp -d)
@@ -46,5 +52,11 @@ if [ -n "$DMG" ]; then
   ln -s /Applications "$STAGE/Applications"
   rm -f target/release/OpenDeckOS-macos.dmg
   hdiutil create -volname "OpenDeck OS" -srcfolder "$STAGE" -ov -format UDZO target/release/OpenDeckOS-macos.dmg >/dev/null
-  echo target/release/OpenDeckOS-macos.dmg
+  DMGF=target/release/OpenDeckOS-macos.dmg
+  [ -z "$SIGN_IDENTITY" ] || codesign --force --timestamp -s "$SIGN_IDENTITY" $DMGF
+  if [ -n "$SIGN_IDENTITY" ] && [ -n "$NOTARY_KEY" ]; then
+    xcrun notarytool submit $DMGF --key "$NOTARY_KEY" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER" --wait
+    xcrun stapler staple $DMGF
+  fi
+  echo $DMGF
 fi

@@ -136,8 +136,12 @@ On machines with little memory (about 12 GB), building the GPUI app can run out 
 Publishing a GitHub release builds the apps:
 - **Windows and macOS**: GitHub Actions (`.github/workflows/release.yml`) attaches two files to the release:
   `OpenDeckOS-windows-x64.zip` (`OpenDeck OS.exe` and `opendeckd.exe`) and `OpenDeckOS-macos.dmg`
-  (universal `OpenDeck OS.app`, ad-hoc signed: on first launch, right-click the app and choose Open).
-  It can also be started by hand from the Actions tab.
+  (universal `OpenDeck OS.app`). It can also be started by hand from the Actions tab.
+  The Mac app is signed with Developer ID and notarized when these repository secrets exist:
+  `MACOS_CERT_P12` (base64 of a "Developer ID Application" `.p12`) and `MACOS_CERT_PASSWORD`, plus the
+  App Store Connect API key `ASC_KEY_ID`, `ASC_ISSUER_ID`, `ASC_KEY_P8` for notarization. Without the certificate
+  it is signed ad hoc (on first launch, right-click the app and choose Open). Only the team's Account Holder can
+  create a Developer ID certificate.
 - **iOS**: Xcode Cloud (team `77ZHH246D9`, workflow `Default`) archives the `OpenDeckOS` scheme for App Store Connect
   when a tag is pushed (a GitHub release creates one). Xcode Cloud workflows live in App Store Connect, not in the
   repository: edit them in Xcode under *Product → Xcode Cloud → Manage Workflows*. The `OpenDeckOS-macOS` scheme
