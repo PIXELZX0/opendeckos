@@ -84,7 +84,7 @@ cargo run -p opendeckos                 # GPUI 데스크톱 앱 (OPENDECK_LAN=1 
 - 키 라벨은 시스템 폰트(맑은 고딕, Apple SD Gothic Neo 등)로 그림. 폰트를 못 찾으면 ASCII 비트맵으로 폴백.
 - 프로필 편집(쓰기)은 보안상 로컬(loopback)에서만 허용. 편집은 셸 명령 정의를 포함하기 때문.
 - 다이얼/터치스트립, 플러그인 등은 [로드맵](docs/ROADMAP.md) 참고.
-- `app/`(GPUI)은 아직 **컴파일 검증 전**: 이 환경에서 gpui의 하위 의존성 `xattr`가 빌드 실패. macOS/Windows에서 확인 필요. 로드맵: `docs/ROADMAP.md`.
+- `app/`(GPUI)은 macOS(Apple Silicon)에서 빌드 확인. 창 실행·조작과 Windows 빌드는 아직 미확인. 로드맵: `docs/ROADMAP.md`.
 - `ios/`는 Swift 툴체인이 없는 Linux에서 작성해 **컴파일·실행 검증을 못 함**. Xcode에서 첫 빌드 시 오류가 날 수 있음.
 
 ## 편집기 (GPUI)
