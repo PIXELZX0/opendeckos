@@ -1,0 +1,44 @@
+pub mod elgato;
+pub mod mirabox;
+
+use anyhow::Result;
+use image::RgbImage;
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct DeviceInfo {
+    pub vendor: &'static str,
+    pub name: String,
+    pub keys: usize,
+    pub cols: usize,
+    pub rows: usize,
+    /// Key image edge length in pixels.
+    pub image_size: u32,
+    /// True when the driver has not been verified on real hardware.
+    pub experimental: bool,
+}
+
+pub trait Deck: Send {
+    fn info(&self) -> &DeviceInfo;
+    fn set_brightness(&mut self, percent: u8) -> Result<()>;
+    /// `key` is 0-based, left-to-right, top-to-bottom as seen by the user.
+    fn set_key_image(&mut self, key: usize, img: &RgbImage) -> Result<()>;
+    /// Called after a batch of image updates.
+    fn flush(&mut self) -> Result<()> {
+        Ok(())
+    }
+    /// Returns the pressed state of every key, or None on timeout.
+    fn read_keys(&mut self, timeout_ms: i32) -> Result<Option<Vec<bool>>>;
+}
+
+/// Try every known driver for a HID device.
+pub fn open(api: &hidapi::HidApi, d: &hidapi::DeviceInfo) -> Option<Box<dyn Deck>> {
+    if let Some(m) = elgato::model(d.vendor_id(), d.product_id()) {
+        let dev = d.open_device(api).ok()?;
+        return Some(Box::new(elgato::ElgatoDeck::new(dev, m)));
+    }
+    if let Some(m) = mirabox::model(d.vendor_id(), d.product_id()) {
+        let dev = d.open_device(api).ok()?;
+        return Some(Box::new(mirabox::MiraboxDeck::new(dev, m)));
+    }
+    None
+}

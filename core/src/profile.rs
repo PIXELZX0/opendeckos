@@ -1,0 +1,172 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Action {
+    /// Open an http(s)/mailto URL in the default handler.
+    OpenUrl { url: String },
+    /// Run a shell command on the host.
+    Run { command: String },
+    /// Send a keyboard shortcut on the host, e.g. "ctrl+shift+k" (macOS/Windows).
+    Hotkey { keys: String },
+    /// Switch to another page (0-based).
+    Page { page: usize },
+    None,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct KeyCfg {
+    pub index: usize,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default = "default_color")]
+    pub color: [u8; 3],
+    /// Optional image path (PNG/JPEG) drawn on hardware keys.
+    #[serde(default)]
+    pub icon: Option<String>,
+    pub action: Action,
+}
+
+fn default_color() -> [u8; 3] {
+    [32, 36, 48]
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Page {
+    pub name: String,
+    pub keys: Vec<KeyCfg>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Profile {
+    pub name: String,
+    /// Layout of the virtual deck shown on iOS/iPadOS/desktop UI.
+    pub cols: usize,
+    pub rows: usize,
+    pub brightness: u8,
+    pub pages: Vec<Page>,
+}
+
+impl Default for Profile {
+    fn default() -> Self {
+        let k = |i, l: &str, c: [u8; 3], a| KeyCfg { index: i, label: l.into(), color: c, icon: None, action: a };
+        Profile {
+            name: "Default".into(),
+            cols: 5,
+            rows: 3,
+            brightness: 70,
+            pages: vec![
+                Page {
+                    name: "Home".into(),
+                    keys: vec![
+                        k(0, "Docs", [30, 90, 200], Action::OpenUrl { url: "https://github.com".into() }),
+                        k(1, "Mail", [200, 70, 50], Action::OpenUrl { url: "mailto:".into() }),
+                        k(14, "More", [90, 60, 160], Action::Page { page: 1 }),
+                    ],
+                },
+                Page {
+                    name: "More".into(),
+                    keys: vec![k(14, "Back", [90, 60, 160], Action::Page { page: 0 })],
+                },
+            ],
+        }
+    }
+}
+
+impl Profile {
+    /// Reject profiles that would break the host or UI.
+    pub fn validate(&self) -> Result<(), String> {
+        if !(1..=8).contains(&self.cols) || !(1..=8).contains(&self.rows) {
+            return Err("cols/rows must be 1..=8".into());
+        }
+        if self.brightness > 100 {
+            return Err("brightness must be 0..=100".into());
+        }
+        if self.pages.is_empty() || self.pages.len() > 64 {
+            return Err("1..=64 pages required".into());
+        }
+        for pg in &self.pages {
+            for k in &pg.keys {
+                if k.index >= 64 {
+                    return Err(format!("key index {} out of range", k.index));
+                }
+                if pg.keys.iter().filter(|o| o.index == k.index).count() > 1 {
+                    return Err(format!("duplicate key index {} on page '{}'", k.index, pg.name));
+                }
+                match &k.action {
+                    Action::Page { page } if *page >= self.pages.len() => {
+                        return Err(format!("key {} links to missing page {}", k.index, page));
+                    }
+                    Action::Hotkey { keys } => {
+                        crate::hotkey::parse(keys).map_err(|e| format!("key {}: {e}", k.index))?;
+                    }
+                    Action::OpenUrl { url } if !crate::actions::url_allowed(url) => {
+                        return Err(format!("key {}: URL scheme not allowed", k.index));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn save(&self, path: &std::path::Path) -> anyhow::Result<()> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, serde_json::to_string_pretty(self)?)?;
+        std::fs::rename(tmp, path)?;
+        Ok(())
+    }
+
+    pub fn load(path: &std::path::Path) -> anyhow::Result<Profile> {
+        Ok(serde_json::from_str(&std::fs::read_to_string(path)?)?)
+    }
+
+    pub fn load_or_create(path: &std::path::Path) -> anyhow::Result<Profile> {
+        if path.exists() {
+            return Self::load(path);
+        }
+        let p = Profile::default();
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(path, serde_json::to_string_pretty(&p)?)?;
+        Ok(p)
+    }
+
+    pub fn key(&self, page: usize, index: usize) -> Option<&KeyCfg> {
+        self.pages.get(page)?.keys.iter().find(|k| k.index == index)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn roundtrip() {
+        let p = Profile::default();
+        let s = serde_json::to_string(&p).unwrap();
+        assert_eq!(serde_json::from_str::<Profile>(&s).unwrap(), p);
+    }
+    #[test]
+    fn validation() {
+        assert!(Profile::default().validate().is_ok());
+        let mut p = Profile::default();
+        p.pages[0].keys[2].action = Action::Page { page: 9 };
+        assert!(p.validate().is_err());
+        let mut p = Profile::default();
+        p.pages[0].keys[0].action = Action::Hotkey { keys: "ctrl+".into() };
+        assert!(p.validate().is_err());
+        let mut p = Profile::default();
+        p.pages[0].keys[0].action = Action::OpenUrl { url: "file:///x".into() };
+        assert!(p.validate().is_err());
+    }
+    #[test]
+    fn lookup() {
+        let p = Profile::default();
+        assert!(p.key(0, 0).is_some());
+        assert!(p.key(0, 7).is_none());
+    }
+}

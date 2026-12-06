@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>OpenDeckOS</title>
+<style>
+  :root { color-scheme: dark; --bg:#0e1015; --fg:#e8eaf0; --mut:#8a90a0; }
+  * { box-sizing: border-box; }
+  body { margin:0; min-height:100vh; background:var(--bg); color:var(--fg); font:15px system-ui,sans-serif;
+         display:flex; flex-direction:column; padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+  header { display:flex; justify-content:space-between; gap:12px; padding:12px 16px; color:var(--mut); font-size:13px; }
+  #status::before { content:""; display:inline-block; width:8px; height:8px; border-radius:50%; background:#c44; margin-right:6px; }
+  #status.on::before { background:#4c6; }
+  main { flex:1; display:grid; place-items:center; padding:16px; }
+  #grid { display:grid; gap:10px; width:min(100%, 880px); }
+  .key { aspect-ratio:1; border:0; border-radius:14px; color:#fff; font:600 clamp(12px,2.4vw,20px) system-ui; background:#161a22;
+         word-break:break-word; padding:6px; touch-action:manipulation; transition:transform .06s; }
+  .key:active { transform:scale(.94); }
+  .key.empty { background:#11141a; pointer-events:none; }
+  form { display:grid; gap:10px; width:min(100%,360px); }
+  input,button.go { padding:12px; border-radius:10px; border:1px solid #2a3040; background:#161a22; color:var(--fg); font:inherit; }
+  button.go { background:#2f6df0; border:0; font-weight:600; }
+  [hidden] { display:none !important; }
+</style>
+</head>
+<body>
+<header><span id="status">연결 안 됨</span><span id="info"></span></header>
+<main>
+  <form id="connect" hidden>
+    <h2 style="margin:0">OpenDeckOS 호스트에 연결</h2>
+    <input id="host" placeholder="주소 예: 192.168.0.10:7878" autocapitalize="off" autocorrect="off">
+    <input id="token" placeholder="페어링 토큰" autocapitalize="off" autocorrect="off">
+    <button class="go">연결</button>
+  </form>
+  <div id="grid" hidden></div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+let ws, retry;
+
+async function defaults() {
+  const q = new URLSearchParams(location.search);
+  let host = q.get("host") || (location.protocol.startsWith("http") ? location.host : localStorage.host || "");
+  let token = q.get("token") || localStorage.token || "";
+  // Desktop (Tauri) shell supplies its embedded host automatically.
+  const inv = window.__TAURI__?.core?.invoke;
+  if (inv) { try { const h = await inv("host_info"); if (h) { host = h.addr; token = h.token; } } catch {} }
+  return { host, token };
+}
+
+function connect(host, token) {
+  clearTimeout(retry);
+  ws?.close();
+  localStorage.host = host; localStorage.token = token;
+  ws = new WebSocket(`ws://${host}/ws?token=${encodeURIComponent(token)}`);
+  ws.onopen = () => { $("status").className = "on"; $("status").textContent = "연결됨"; $("connect").hidden = true; };
+  ws.onmessage = e => render(JSON.parse(e.data));
+  ws.onclose = () => {
+    $("status").className = ""; $("status").textContent = "연결 안 됨";
+    retry = setTimeout(() => connect(host, token), 2000);
+  };
+}
+
+function render(s) {
+  if (s.type !== "state") return;
+  const g = $("grid");
+  g.hidden = false;
+  g.style.gridTemplateColumns = `repeat(${s.cols}, 1fr)`;
+  g.replaceChildren();
+  const byIndex = new Map(s.keys.map(k => [k.index, k]));
+  for (let i = 0; i < s.cols * s.rows; i++) {
+    const k = byIndex.get(i), b = document.createElement("button");
+    b.className = "key" + (k ? "" : " empty");
+    if (k) {
+      b.textContent = k.label;
+      b.style.background = `rgb(${k.color.join(",")})`;
+      b.onclick = () => { navigator.vibrate?.(10); ws.send(JSON.stringify({ type: "press", key: i })); };
+    }
+    g.append(b);
+  }
+  $("info").textContent = `${s.page_name} · 장치 ${s.devices.length ? s.devices.join(", ") : "없음"}`;
+}
+
+$("connect").onsubmit = e => { e.preventDefault(); connect($("host").value.trim(), $("token").value.trim()); };
+defaults().then(({ host, token }) => {
+  $("host").value = host; $("token").value = token;
+  if (host && token) connect(host, token); else $("connect").hidden = false;
+});
+</script>
+</body>
+</html>

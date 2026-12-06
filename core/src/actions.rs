@@ -1,0 +1,58 @@
+use crate::profile::Action;
+
+/// Outcome of running an action.
+#[derive(Debug, PartialEq)]
+pub enum Outcome {
+    Done,
+    SwitchPage(usize),
+}
+
+/// Only these schemes may be opened from a deck key.
+pub fn url_allowed(url: &str) -> bool {
+    let u = url.trim().to_ascii_lowercase();
+    u.starts_with("https://") || u.starts_with("http://") || u.starts_with("mailto:")
+}
+
+pub fn run(action: &Action) -> anyhow::Result<Outcome> {
+    match action {
+        Action::OpenUrl { url } => {
+            anyhow::ensure!(url_allowed(url), "blocked URL scheme: {url}");
+            open::that(url)?;
+            Ok(Outcome::Done)
+        }
+        Action::Run { command } => {
+            #[cfg(windows)]
+            let mut c = std::process::Command::new("cmd");
+            #[cfg(windows)]
+            c.args(["/C", command]);
+            #[cfg(not(windows))]
+            let mut c = std::process::Command::new("sh");
+            #[cfg(not(windows))]
+            c.args(["-c", command]);
+            c.spawn()?;
+            Ok(Outcome::Done)
+        }
+        Action::Hotkey { keys } => {
+            crate::hotkey::send(&crate::hotkey::parse(keys).map_err(anyhow::Error::msg)?)?;
+            Ok(Outcome::Done)
+        }
+        Action::Page { page } => Ok(Outcome::SwitchPage(*page)),
+        Action::None => Ok(Outcome::Done),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn url_filter() {
+        assert!(url_allowed("https://a.b"));
+        assert!(url_allowed("mailto:x@y"));
+        assert!(!url_allowed("file:///etc/passwd"));
+        assert!(!url_allowed("javascript:alert(1)"));
+    }
+    #[test]
+    fn page_switch() {
+        assert_eq!(run(&Action::Page { page: 2 }).unwrap(), Outcome::SwitchPage(2));
+    }
+}

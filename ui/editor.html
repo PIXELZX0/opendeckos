@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>OpenDeckOS 편집기</title>
+<style>
+:root{color-scheme:dark}*{box-sizing:border-box}
+body{margin:0;background:#0e1015;color:#e8eaf0;font:14px system-ui,sans-serif;display:grid;grid-template-columns:1fr 320px;min-height:100vh}
+main{padding:20px}aside{padding:20px;background:#141821;border-left:1px solid #232a38}
+h2{margin:0 0 12px;font-size:15px}
+.tabs{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:14px}
+.tabs button,.bar button{padding:7px 12px;border:1px solid #2a3040;border-radius:8px;background:#161a22;color:inherit;font:inherit;cursor:pointer}
+.tabs button.on{background:#2f6df0;border-color:#2f6df0}
+#grid{display:grid;gap:8px;max-width:640px}
+.k{aspect-ratio:1;border:2px solid transparent;border-radius:12px;color:#fff;font-weight:600;cursor:pointer;padding:4px;background:#11141a}
+.k.sel{border-color:#fff}
+label{display:block;margin:10px 0 4px;color:#8a90a0;font-size:12px}
+input,select{width:100%;padding:8px;border-radius:8px;border:1px solid #2a3040;background:#0e1015;color:inherit;font:inherit}
+input[type=color]{padding:2px;height:36px}
+.bar{display:flex;gap:8px;align-items:center;margin-top:18px}
+.bar .save{background:#2f6df0;border-color:#2f6df0}
+#msg{color:#8a90a0;font-size:12px}
+</style></head><body>
+<main>
+  <div class="tabs" id="tabs"></div>
+  <div id="grid"></div>
+  <div class="bar"><button class="save" id="save">저장</button><button id="addPage">페이지 추가</button><span id="msg"></span></div>
+</main>
+<aside id="side"><h2>키를 선택하세요</h2></aside>
+<script>
+const token = new URLSearchParams(location.search).get("token") || "";
+let profile, page = 0, sel = null;
+const $ = id => document.getElementById(id);
+const hex = c => "#" + c.map(v => v.toString(16).padStart(2, "0")).join("");
+const rgb = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
+const say = (t, bad) => { $("msg").textContent = t; $("msg").style.color = bad ? "#e66" : "#8a90a0"; };
+
+async function load() {
+  const r = await fetch("/api/profile?token=" + encodeURIComponent(token));
+  if (!r.ok) return say("불러오기 실패 (토큰 확인)", true);
+  profile = await r.json(); draw();
+}
+const keyAt = i => profile.pages[page].keys.find(k => k.index === i);
+
+function draw() {
+  $("tabs").replaceChildren(...profile.pages.map((p, i) => {
+    const b = document.createElement("button"); b.textContent = p.name; b.className = i === page ? "on" : "";
+    b.onclick = () => { page = i; sel = null; draw(); }; return b; }));
+  const g = $("grid"); g.style.gridTemplateColumns = `repeat(${profile.cols},1fr)`; g.replaceChildren();
+  for (let i = 0; i < profile.cols * profile.rows; i++) {
+    const k = keyAt(i), b = document.createElement("button");
+    b.className = "k" + (sel === i ? " sel" : ""); b.textContent = k ? k.label : "+";
+    if (k) b.style.background = `rgb(${k.color})`;
+    b.onclick = () => { sel = i; draw(); }; g.append(b);
+  }
+  side();
+}
+
+function side() {
+  const s = $("side");
+  if (sel === null) { s.innerHTML = "<h2>키를 선택하세요</h2>"; return; }
+  let k = keyAt(sel);
+  const exists = !!k;
+  k = k || { index: sel, label: "", color: [32, 36, 48], icon: null, action: { type: "none" } };
+  const a = k.action;
+  s.innerHTML = `<h2>키 ${sel + 1}</h2>
+  <label>라벨 (줄바꿈 가능)</label><input id="f_label" value="${(k.label || "").replace(/"/g, "&quot;")}">
+  <label>색상</label><input id="f_color" type="color" value="${hex(k.color)}">
+  <label>아이콘 이미지 경로 (선택)</label><input id="f_icon" value="${k.icon || ""}">
+  <label>동작</label>
+  <select id="f_type">${[["none","없음"],["open_url","URL 열기"],["hotkey","단축키"],["run","명령 실행"],["page","페이지 이동"]]
+    .map(([v, t]) => `<option value="${v}" ${a.type === v ? "selected" : ""}>${t}</option>`).join("")}</select>
+  <div id="f_extra"></div>
+  <div class="bar"><button id="apply" class="save">적용</button>${exists ? '<button id="del">삭제</button>' : ""}</div>`;
+  const extra = () => {
+    const t = $("f_type").value;
+    $("f_extra").innerHTML = t === "open_url" ? `<label>URL</label><input id="f_v" value="${a.url || ""}">`
+      : t === "hotkey" ? `<label>예: cmd+shift+4, ctrl+c, f5</label><input id="f_v" value="${a.keys || ""}">`
+      : t === "run" ? `<label>명령 (호스트에서 실행)</label><input id="f_v" value="${(a.command || "").replace(/"/g, "&quot;")}">`
+      : t === "page" ? `<label>페이지</label><select id="f_v">${profile.pages.map((p, i) => `<option value="${i}" ${a.page === i ? "selected" : ""}>${p.name}</option>`).join("")}</select>` : "";
+  };
+  extra(); $("f_type").onchange = extra;
+  $("apply").onclick = () => {
+    const t = $("f_type").value, v = $("f_v")?.value ?? "";
+    const action = t === "open_url" ? { type: t, url: v } : t === "hotkey" ? { type: t, keys: v }
+      : t === "run" ? { type: t, command: v } : t === "page" ? { type: t, page: +v } : { type: "none" };
+    const nk = { index: sel, label: $("f_label").value, color: rgb($("f_color").value), icon: $("f_icon").value || null, action };
+    const keys = profile.pages[page].keys.filter(x => x.index !== sel); keys.push(nk);
+    profile.pages[page].keys = keys; draw();
+  };
+  if (exists) $("del").onclick = () => { profile.pages[page].keys = profile.pages[page].keys.filter(x => x.index !== sel); sel = null; draw(); };
+}
+
+$("addPage").onclick = () => { profile.pages.push({ name: "Page " + (profile.pages.length + 1), keys: [] }); page = profile.pages.length - 1; sel = null; draw(); };
+$("save").onclick = async () => {
+  const r = await fetch("/api/profile?token=" + encodeURIComponent(token), { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(profile) });
+  say(r.ok ? "저장됨 · 덱에 즉시 반영" : await r.text(), !r.ok);
+};
+load();
+</script></body></html>

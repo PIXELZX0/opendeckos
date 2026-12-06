@@ -1,0 +1,5 @@
+[workspace]
+members = ["core", "app"]
+# `cargo test` at the root only builds the core (the GPUI app needs platform GPU/window libs).
+default-members = ["core"]
+resolver = "2"

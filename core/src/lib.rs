@@ -1,0 +1,12 @@
+//! OpenDeckOS core.
+pub mod actions;
+pub mod device;
+pub mod hardware;
+pub mod hotkey;
+pub mod host;
+pub mod profile;
+pub mod render;
+pub mod server;
+
+pub use host::Host;
+pub use profile::Profile;

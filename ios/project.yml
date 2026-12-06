@@ -1,0 +1,33 @@
+name: OpenDeckOS
+options:
+  bundleIdPrefix: kr.opendeckos
+  deploymentTarget:
+    iOS: "17.0"
+targets:
+  OpenDeckOS:
+    type: application
+    platform: iOS
+    sources: [OpenDeckOS]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: kr.opendeckos.remote
+        TARGETED_DEVICE_FAMILY: "1,2"   # iPhone + iPad
+        SWIFT_VERSION: "5.9"
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription: "같은 네트워크의 OpenDeckOS 호스트에 연결합니다."
+        INFOPLIST_KEY_CFBundleDisplayName: OpenDeckOS
+    info:
+      path: OpenDeckOS/Info.plist
+      properties:
+        # The host speaks plain ws:// on the LAN.
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+  OpenDeckOSTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [Tests]
+    dependencies:
+      - target: OpenDeckOS
