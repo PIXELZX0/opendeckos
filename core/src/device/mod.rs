@@ -22,6 +22,41 @@ pub struct DeviceInfo {
     pub dials: usize,
     /// True when the driver has not been verified on real hardware.
     pub experimental: bool,
+    /// One LCD behind all keys (HSV293S): where the keys sit on it. None = separate key screens.
+    pub lcd: Option<Lcd>,
+}
+
+/// A deck whose keys are windows onto one screen, in the upright view the user sees.
+/// Grid key (c, r) is centred at (x0 + c*dx, y0 + r*dy); side keys continue as column `cols`.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
+pub struct Lcd {
+    pub w: u32,
+    pub h: u32,
+    pub x0: u32,
+    pub y0: u32,
+    pub dx: u32,
+    pub dy: u32,
+    /// Key picture edge on the screen.
+    pub key: u32,
+}
+
+impl Lcd {
+    /// Top-left corner of key `i` on the screen (grid keys, then side keys in the next column).
+    pub fn key_origin(&self, i: usize, cols: usize, rows: usize) -> (u32, u32) {
+        let (c, r) = if i < cols * rows { (i % cols, i / cols) } else { (cols, i - cols * rows) };
+        let (cx, cy) = (self.x0 + c as u32 * self.dx, self.y0 + r as u32 * self.dy);
+        let half = self.key / 2;
+        (cx.saturating_sub(half).min(self.w - self.key), cy.saturating_sub(half).min(self.h - self.key))
+    }
+
+    /// Dev override for calibrating on hardware: OPENDECK_LCD=x0,y0,dx,dy.
+    pub fn with_env(mut self) -> Self {
+        let v: Vec<u32> = std::env::var("OPENDECK_LCD").unwrap_or_default().split(',').filter_map(|n| n.trim().parse().ok()).collect();
+        if let [x0, y0, dx, dy] = v[..] {
+            (self.x0, self.y0, self.dx, self.dy) = (x0, y0, dx, dy);
+        }
+        self
+    }
 }
 
 pub trait Deck: Send {
@@ -36,6 +71,11 @@ pub trait Deck: Send {
     /// Send an image to a raw hardware slot outside the key grid (side strip experiments).
     fn set_raw_slot_image(&mut self, _slot: usize, _img: &RgbImage, _size: u32, _rotation: u16) -> Result<()> {
         anyhow::bail!("not supported by this driver")
+    }
+    /// EXPERIMENTAL: write the full-screen picture (upright, `lcd` size) as the deck's boot logo.
+    /// It goes to the deck's flash and stays after unplugging; write it rarely.
+    fn set_logo(&mut self, _img: &RgbImage) -> Result<()> {
+        anyhow::bail!("this deck has no full-screen background")
     }
     /// Called after a batch of image updates.
     fn flush(&mut self) -> Result<()> {

@@ -103,6 +103,16 @@ pub struct Layout {
     pub strip: usize,
     /// Dials at the end of the strip, 3 keys each [left, press, right].
     pub dials: usize,
+    /// One screen behind the keys (HSV293S): the wallpaper is cut where the keys really sit.
+    pub lcd: Option<crate::device::Lcd>,
+}
+
+/// Writing a wallpaper into a deck's boot logo (experimental, see `Deck::set_logo`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum LogoWrite {
+    Pending,
+    Writing,
+    Done(Result<(), String>),
 }
 
 /// A held deck key that needs a release.
@@ -132,6 +142,7 @@ pub struct Host {
     held: Mutex<HashMap<(String, usize), Held>>,
     /// Port of the Stream Deck SDK WebSocket (plugins and property inspectors), once started.
     pub plugin_port: OnceLock<u16>,
+    logo: Mutex<HashMap<String, LogoWrite>>,
 }
 
 impl Host {
@@ -150,6 +161,7 @@ impl Host {
             plugin_tx: OnceLock::new(),
             held: Mutex::new(HashMap::new()),
             plugin_port: OnceLock::new(),
+            logo: Mutex::new(HashMap::new()),
         }
     }
 
@@ -349,6 +361,38 @@ impl Host {
     /// Hardware shape of `dev`, once it has connected.
     pub fn layout(&self, dev: &str) -> Option<Layout> {
         self.decks.lock().unwrap().get(dev).and_then(|d| d.layout)
+    }
+
+    /// Ask the hardware loop to write `dev`'s wallpaper into the deck's boot logo.
+    pub fn request_logo(&self, dev: &str) {
+        self.logo.lock().unwrap().insert(dev.to_string(), LogoWrite::Pending);
+        self.notify();
+    }
+
+    pub fn logo_state(&self, dev: &str) -> Option<LogoWrite> {
+        self.logo.lock().unwrap().get(dev).cloned()
+    }
+
+    pub fn set_logo_state(&self, dev: &str, st: LogoWrite) {
+        self.logo.lock().unwrap().insert(dev.to_string(), st);
+    }
+
+    /// The whole wallpaper as the deck shows it: the screen size for one-screen decks,
+    /// else the key grid as if keys touched (`size` px each). None without a wallpaper.
+    pub fn wallpaper_canvas(&self, dev: &str, size: u32) -> Option<Arc<DynamicImage>> {
+        let p = self.profile(dev);
+        let path = p.background.as_deref().filter(|s| !s.trim().is_empty())?;
+        let (w, h) = match self.layout(dev).and_then(|l| l.lcd) {
+            Some(l) => (l.w, l.h),
+            None => (p.cols as u32 * size, p.rows as u32 * size),
+        };
+        let key = format!("wallpaper|{path}|{w}x{h}");
+        if let Some(hit) = self.auto_icons.lock().unwrap().get(&key).cloned() {
+            return hit;
+        }
+        let img = self.icon(Path::new(path)).map(|i| Arc::new(DynamicImage::ImageRgb8(i.resize_to_fill(w, h, image::imageops::FilterType::Triangle).to_rgb8())));
+        self.auto_icons.lock().unwrap().insert(key, img.clone());
+        img
     }
 
     /// Redraw everything (e.g. the minute changed and clocks must update).
@@ -643,30 +687,24 @@ impl Host {
         compose(cfg.color, image.as_deref(), &title, o.flash)
     }
 
-    /// The piece of the profile's wallpaper behind grid key `ctx`, or None (no wallpaper, side keys).
-    /// ponytail: ignores the gaps between keys; the picture is spread as if keys touched.
+    /// The piece of the profile's wallpaper behind key `ctx`, or None (no wallpaper, side keys
+    /// of decks with separate key screens).
     fn wallpaper_tile(&self, ctx: &str, size: u32) -> Option<RgbImage> {
         let (dev, _, index) = parse_context(ctx)?;
         let p = self.profile(&dev);
-        let path = p.background.as_deref().filter(|s| !s.trim().is_empty())?;
-        if index >= p.cols * p.rows {
+        p.background.as_deref().filter(|s| !s.trim().is_empty())?;
+        let lcd = self.layout(&dev).and_then(|l| l.lcd);
+        if index >= p.cols * p.rows + if lcd.is_some() { p.strip } else { 0 } {
             return None;
         }
-        let (w, h) = (p.cols as u32 * size, p.rows as u32 * size);
-        let key = format!("wallpaper|{path}|{w}x{h}");
-        let full = {
-            let hit = self.auto_icons.lock().unwrap().get(&key).cloned();
-            match hit {
-                Some(img) => img,
-                None => {
-                    let img = self.icon(Path::new(path)).map(|i| Arc::new(DynamicImage::ImageRgb8(i.resize_to_fill(w, h, image::imageops::FilterType::Triangle).to_rgb8())));
-                    self.auto_icons.lock().unwrap().insert(key, img.clone());
-                    img
-                }
-            }
-        }?;
-        let (c, r) = ((index % p.cols) as u32, (index / p.cols) as u32);
-        Some(full.crop_imm(c * size, r * size, size, size).to_rgb8())
+        let full = self.wallpaper_canvas(&dev, size)?;
+        let Some(l) = lcd else {
+            let (c, r) = ((index % p.cols) as u32, (index / p.cols) as u32);
+            return Some(full.crop_imm(c * size, r * size, size, size).to_rgb8());
+        };
+        let (x, y) = l.key_origin(index, p.cols, p.rows);
+        let tile = full.crop_imm(x, y, l.key, l.key).to_rgb8();
+        Some(if size == l.key { tile } else { image::imageops::resize(&tile, size, size, image::imageops::FilterType::Triangle) })
     }
 
     /// Built-in action glyph (cached).
@@ -732,6 +770,26 @@ mod tests {
         let _ = std::fs::remove_file(file);
     }
     #[test]
+    fn wallpaper_follows_one_screen_keys() {
+        let dir = std::env::temp_dir().join(format!("odk-lcd-{}", std::process::id()));
+        let file = dir.join("wp.png");
+        std::fs::create_dir_all(&dir).unwrap();
+        // 100x50 screen, left 60 px red, rest blue. Key 0 at x 0..10, key 1 at x 60..70.
+        image::RgbImage::from_fn(100, 50, |x, _| image::Rgb(if x < 60 { [255, 0, 0] } else { [0, 0, 255] })).save(&file).unwrap();
+        let h = Host::new(Profile::default(), "t".into()).with_path(dir.join("p.json"));
+        let lcd = crate::device::Lcd { w: 100, h: 50, x0: 5, y0: 5, dx: 60, dy: 20, key: 10 };
+        h.add_device("D", Layout { cols: 2, rows: 1, strip: 1, dials: 0, lcd: Some(lcd) });
+        let mut p = h.profile("D");
+        p.background = Some(file.to_string_lossy().into_owned());
+        p.pages[0].keys.clear();
+        h.set_profile("D", p).unwrap();
+        let px = |i| h.render_key("D", 0, i, 10).get_pixel(5, 5).0;
+        assert_eq!(px(0), [255, 0, 0]);
+        assert_eq!(px(1), [0, 0, 255], "second key sits past the gap");
+        assert_eq!(h.wallpaper_canvas("D", 10).unwrap().width(), 100);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+    #[test]
     fn page_switching() {
         let h = Host::new(Profile::default(), "t".into());
         assert_eq!(h.page(""), 0);
@@ -784,7 +842,7 @@ mod tests {
     fn device_profiles() {
         let dir = std::env::temp_dir().join(format!("odk-dev-{}", std::process::id()));
         let h = Host::new(Profile::default(), "t".into()).with_path(dir.join("p.json"));
-        let lay = Layout { cols: 3, rows: 1, strip: 3, dials: 1 };
+        let lay = Layout { cols: 3, rows: 1, strip: 3, dials: 1, lcd: None };
         h.add_device("Ulanzi AU05", lay);
         let p = h.profile("Ulanzi AU05");
         assert_eq!((p.cols, p.rows, p.strip, p.pages.len()), (3, 1, 3, 1));
@@ -802,7 +860,7 @@ mod tests {
         assert_eq!(h2.profile("Ulanzi AU05").name, "Edited");
         // A profile saved sideways is turned to the hardware's shape (upright AU05).
         let h3 = Host::new(Profile::default(), "t".into()).with_path(dir.join("p.json"));
-        h3.add_device("Ulanzi AU05", Layout { cols: 1, rows: 3, strip: 3, dials: 1 });
+        h3.add_device("Ulanzi AU05", Layout { cols: 1, rows: 3, strip: 3, dials: 1, lcd: None });
         let p = h3.profile("Ulanzi AU05");
         assert_eq!((p.cols, p.rows, p.name.as_str()), (1, 3, "Edited"));
         assert_eq!(parse_context(&context("Ulanzi AU05", 2, 5)), Some(("Ulanzi AU05".into(), 2, 5)));
@@ -811,7 +869,7 @@ mod tests {
     #[test]
     fn profiles_and_app_switching() {
         let dir = std::env::temp_dir().join(format!("odk-prof-{}", std::process::id()));
-        let lay = Layout { cols: 5, rows: 3, strip: 3, dials: 0 };
+        let lay = Layout { cols: 5, rows: 3, strip: 3, dials: 0, lcd: None };
         // An old one-profile device file still loads.
         std::fs::create_dir_all(dir.join("devices")).unwrap();
         Profile { name: "Old".into(), ..Profile::default() }.save(&dir.join("devices/Deck.json")).unwrap();

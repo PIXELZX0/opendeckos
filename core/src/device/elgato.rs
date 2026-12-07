@@ -87,6 +87,7 @@ impl ElgatoDeck {
             image_size: m.image,
             dials: 0,
             experimental: false,
+            lcd: None,
         };
         Self { dev, info }
     }

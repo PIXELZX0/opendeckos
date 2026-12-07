@@ -4,6 +4,10 @@
 mod editor;
 mod perms;
 mod text_input;
+#[cfg(target_os = "macos")]
+mod tray;
+#[cfg(windows)]
+mod tray_win;
 mod update;
 
 use gpui::{prelude::*, *};
@@ -54,6 +58,8 @@ fn main() {
         text_input::bind_keys(cx);
         #[cfg(target_os = "macos")]
         set_dock_icon();
+        #[cfg(target_os = "macos")]
+        tray::install();
         let bounds = Bounds::centered(None, size(px(1280.), px(820.)), cx);
         let (host, remote, web, plugins_dir) = (host.clone(), remote.clone(), web.clone(), plugins_dir.clone());
         cx.open_window(
@@ -62,7 +68,31 @@ fn main() {
                 titlebar: Some(TitlebarOptions { title: Some("OpenDeck OS".into()), ..Default::default() }),
                 ..Default::default()
             },
-            move |_, cx| cx.new(|cx| editor::Editor::new(host, remote, web, plugins_dir, cx)),
+            move |window, cx| {
+                // macOS: closing the window only hides it; the decks keep working from the menu bar.
+                #[cfg(target_os = "macos")]
+                window.on_window_should_close(cx, |_, _| {
+                    if let Some(mtm) = objc2::MainThreadMarker::new() {
+                        tray::hide(mtm);
+                    }
+                    false
+                });
+                // Windows: same, with a notification-area icon.
+                #[cfg(windows)]
+                {
+                    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+                    if let Ok(RawWindowHandle::Win32(h)) = window.window_handle().map(|h| h.as_raw()) {
+                        tray_win::install(h.hwnd.get() as _);
+                        window.on_window_should_close(cx, |_, _| {
+                            tray_win::hide();
+                            false
+                        });
+                    }
+                }
+                #[cfg(not(any(target_os = "macos", windows)))]
+                let _ = window;
+                cx.new(|cx| editor::Editor::new(host, remote, web, plugins_dir, cx))
+            },
         )
         .expect("window");
         cx.on_window_closed(|cx| {

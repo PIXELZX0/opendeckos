@@ -8,7 +8,7 @@
 //!   0 .. cols*rows            grid keys, left-to-right, top-to-bottom
 //!   then `extras`             side-strip keys or plain buttons
 //!   then 3 per dial           [turn left, press, turn right]
-use super::{Deck, DeviceInfo};
+use super::{Deck, DeviceInfo, Lcd};
 use anyhow::Result;
 use hidapi::HidDevice;
 use image::{imageops, RgbImage};
@@ -37,6 +37,8 @@ pub struct Model {
     pub codes: &'static [u8],
     /// Per dial: (turn-left code, turn-right code, press codes).
     pub dials: &'static [(u8, u8, &'static [u8])],
+    /// One screen behind the keys whose boot logo fills the gaps (raw BGR888, sent with `rotation`).
+    pub lcd: Option<Lcd>,
 }
 
 impl Model {
@@ -76,8 +78,12 @@ const AKP05_DIALS: &[(u8, u8, &[u8])] =
     &[(0xa0, 0xa1, &[0x37, 0x40]), (0x50, 0x51, &[0x35, 0x41]), (0x90, 0x91, &[0x33, 0x42]), (0x70, 0x71, &[0x36, 0x43])];
 
 const fn hsv(vid: u16, pid: u16, vendor: &'static str, name: &'static str) -> Model {
-    Model { vid, pid, vendor, name, cols: 5, rows: 3, extras: 3, image: 85, extra_image: 0, rotation: 270, proto: 1, slots: HSV, codes: &[], dials: &[] }
+    Model { vid, pid, vendor, name, cols: 5, rows: 3, extras: 3, image: 85, extra_image: 0, rotation: 270, proto: 1, slots: HSV, codes: &[], dials: &[], lcd: None }
 }
+/// HSV293S screen: 854x480 upright (StreamDock SDK "293S V2": boot logo 854x480, 270°, raw BGR888).
+/// ponytail: key centres assume 6 even columns (5 + side strip) and 3 even rows; not measured.
+/// Calibrate with OPENDECK_LCD=x0,y0,dx,dy.
+const HSV293S_LCD: Lcd = Lcd { w: 854, h: 480, x0: 71, y0: 80, dx: 142, dy: 160, key: 85 };
 const fn hsv_rev2(vid: u16, pid: u16, name: &'static str) -> Model {
     Model { image: 95, extra_image: 82, proto: 3, ..hsv(vid, pid, "Ajazz", name) }
 }
@@ -85,7 +91,7 @@ const fn hsv_rev2(vid: u16, pid: u16, name: &'static str) -> Model {
 const fn n3(vid: u16, pid: u16, vendor: &'static str, name: &'static str, proto: u8) -> Model {
     let (image, rotation) = if proto >= 3 { (64, 90) } else { (60, 0) };
     Model {
-        vid, pid, vendor, name, cols: 3, rows: 2, extras: 3, image, extra_image: 0, rotation, proto,
+        vid, pid, vendor, name, cols: 3, rows: 2, extras: 3, image, extra_image: 0, rotation, proto, lcd: None,
         slots: &[1, 2, 3, 4, 5, 6],
         codes: &[1, 2, 3, 4, 5, 6, 0x25, 0x30, 0x31],
         dials: AKP03_DIALS,
@@ -94,7 +100,7 @@ const fn n3(vid: u16, pid: u16, vendor: &'static str, name: &'static str, proto:
 /// AKP05 / N4: 5x2 display keys, 4 dials (dial screens/touch strip not driven yet).
 const fn n4(vid: u16, pid: u16, vendor: &'static str, name: &'static str) -> Model {
     Model {
-        vid, pid, vendor, name, cols: 5, rows: 2, extras: 0, image: 112, extra_image: 0, rotation: 180, proto: 3,
+        vid, pid, vendor, name, cols: 5, rows: 2, extras: 0, image: 112, extra_image: 0, rotation: 180, proto: 3, lcd: None,
         slots: &[11, 12, 13, 14, 15, 6, 7, 8, 9, 10],
         codes: &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
         dials: AKP05_DIALS,
@@ -103,7 +109,7 @@ const fn n4(vid: u16, pid: u16, vendor: &'static str, name: &'static str) -> Mod
 
 /// Add your device here after checking `opendeckd --list-hid`.
 pub const MODELS: &[Model] = &[
-    hsv(0x5548, 0x6670, "Mirabox", "Mirabox HSV293S"),
+    Model { lcd: Some(HSV293S_LCD), ..hsv(0x5548, 0x6670, "Mirabox", "Mirabox HSV293S") },
     hsv(0x5548, 0x6674, "Ajazz", "Ajazz AKP153"),
     hsv(0x0300, 0x1010, "Ajazz", "Ajazz AKP153E"),
     hsv(0x0300, 0x1020, "Ajazz", "Ajazz AKP153R"),
@@ -111,7 +117,7 @@ pub const MODELS: &[Model] = &[
     hsv_rev2(0x0300, 0x3011, "Ajazz AKP153R rev2"),
     Model {
         vid: 0x5548, pid: 0x6672, vendor: "Ajazz", name: "Ajazz AKP815", cols: 3, rows: 5, extras: 0, image: 100, extra_image: 0,
-        rotation: 180, proto: 1, slots: &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], codes: &[], dials: &[],
+        rotation: 180, proto: 1, slots: &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], codes: &[], dials: &[], lcd: None,
     },
     n3(0x0300, 0x1001, "Ajazz", "Ajazz AKP03", 2),
     n3(0x0300, 0x1002, "Ajazz", "Ajazz AKP03E", 2),
@@ -174,6 +180,17 @@ pub fn image_header(slot: u8, len: usize, packet: usize) -> Vec<u8> {
     command(b"BAT", &[0, 0, (len >> 8) as u8, len as u8, slot], packet)
 }
 
+/// Header announcing `len` bytes of boot logo (stored in the deck's flash).
+pub fn logo_header(len: usize, packet: usize) -> Vec<u8> {
+    command(b"LOG", &[(len >> 24) as u8, (len >> 16) as u8, (len >> 8) as u8, len as u8, 1], packet)
+}
+
+/// Upright full-screen picture -> raw BGR888 bytes in the deck's orientation.
+pub fn logo_bytes(img: &RgbImage, lcd: &Lcd, rotation: u16) -> Vec<u8> {
+    let img = if img.dimensions() == (lcd.w, lcd.h) { img.clone() } else { imageops::resize(img, lcd.w, lcd.h, imageops::FilterType::Triangle) };
+    rotate(&img, rotation).pixels().flat_map(|p| [p[2], p[1], p[0]]).collect()
+}
+
 pub fn data_packets(data: &[u8], packet: usize) -> Vec<Vec<u8>> {
     data.chunks(packet)
         .map(|c| {
@@ -215,6 +232,7 @@ impl MiraboxDeck {
             image_size: env_num("OPENDECK_SIZE").unwrap_or(m.image),
             dials: m.dials.len(),
             experimental: !(m.vid == 0x5548 && m.pid == 0x6670),
+            lcd: m.lcd.map(Lcd::with_env),
         };
         let rotation = env_num("OPENDECK_ROT").map(|r| r as u16).unwrap_or(m.rotation);
         let d = Self { dev, info, m, state: vec![false; m.keys()], rotation, release_pending: None, last_ping: Instant::now() };
@@ -266,6 +284,19 @@ impl Deck for MiraboxDeck {
         self.dev.write(&self.cmd(b"STP", &[]))?;
         Ok(())
     }
+    fn set_logo(&mut self, img: &RgbImage) -> Result<()> {
+        let Some(lcd) = self.m.lcd else { anyhow::bail!("this deck has no full-screen background") };
+        let data = logo_bytes(img, &lcd, self.m.rotation);
+        // A wrong size can leave the deck unable to boot: never send anything but the exact frame.
+        anyhow::ensure!(data.len() == (lcd.w * lcd.h * 3) as usize, "logo is {} bytes, expected {}", data.len(), lcd.w * lcd.h * 3);
+        let packet = self.m.packet();
+        self.dev.write(&logo_header(data.len(), packet))?;
+        for p in data_packets(&data, packet) {
+            self.dev.write(&p)?;
+        }
+        self.dev.write(&self.cmd(b"STP", &[]))?;
+        Ok(())
+    }
     fn read_keys(&mut self, timeout_ms: i32) -> Result<Option<Vec<bool>>> {
         if self.m.proto >= 2 && self.last_ping.elapsed() > Duration::from_secs(10) {
             self.last_ping = Instant::now();
@@ -312,6 +343,25 @@ mod tests {
         assert_eq!(&h[11..14], &[0x12, 0x34, 2]);
         assert_eq!(data_packets(&vec![1u8; 1100], 512).len(), 3);
         assert_eq!(data_packets(&vec![1u8; 1100], 1024).len(), 2);
+    }
+    #[test]
+    fn logo_packet_and_pixels() {
+        // keydeck / StreamDock: CRT 00 00 LOG, u32 BE length, target 1. 854*480*3 = 0x12C3C0.
+        let h = logo_header(854 * 480 * 3, 512);
+        assert_eq!(&h[1..12], b"CRT\0\0LOG\0\x12\xc3");
+        assert_eq!((h[12], h[13]), (0xc0, 1));
+        let lcd = model(0x5548, 0x6670).unwrap().lcd.unwrap();
+        let mut img = RgbImage::new(854, 480);
+        img.put_pixel(0, 0, image::Rgb([1, 2, 3])); // upright top-left
+        let b = logo_bytes(&img, &lcd, 270);
+        assert_eq!(b.len(), 854 * 480 * 3);
+        // rotate270 puts the top-left corner at bottom-left of the 480x854 frame; BGR order.
+        let at = (853 * 480) * 3;
+        assert_eq!(&b[at..at + 3], &[3, 2, 1]);
+        // Keys sit inside the screen: top-left grid key and last side key.
+        assert_eq!(lcd.key_origin(0, 5, 3), (71 - 42, 80 - 42));
+        let (x, y) = lcd.key_origin(17, 5, 3);
+        assert!(x + lcd.key <= lcd.w && y + lcd.key <= lcd.h);
     }
     #[test]
     fn hsv293s_mapping_matches_photo() {

@@ -1,6 +1,6 @@
 use crate::device::{self, Deck};
 use crate::host::Host;
-use crate::host::{context, Layout};
+use crate::host::{context, Layout, LogoWrite};
 use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -29,6 +29,20 @@ fn redraw(host: &Host, d: &mut Open) -> anyhow::Result<()> {
         d.deck.set_key_image(i, &img)?;
     }
     d.deck.flush()
+}
+
+/// EXPERIMENTAL: the profile's wallpaper becomes the deck's boot logo (fills the gaps between keys).
+fn write_logo(host: &Host, o: &mut Open) {
+    host.set_logo_state(&o.dev, LogoWrite::Writing);
+    let r = match host.wallpaper_canvas(&o.dev, o.deck.info().image_size) {
+        Some(img) if o.deck.info().lcd.is_some() => o.deck.set_logo(&img.to_rgb8()).map_err(|e| format!("{e:#}")),
+        Some(_) => Err("this deck has no full-screen background".into()),
+        None => Err("choose a wallpaper first".into()),
+    };
+    eprintln!("boot logo write on {}: {:?}", o.dev, r);
+    host.set_logo_state(&o.dev, LogoWrite::Done(r));
+    o.drawn = 0; // keys again on top
+    host.bump();
 }
 
 /// Name a deck's profile is stored under: its model, e.g. "Mirabox HSV293S".
@@ -65,7 +79,7 @@ pub fn run(host: Arc<Host>) {
                     let i = deck.info();
                     eprintln!("connected: {} {}{}", i.vendor, i.name, if i.experimental { " (experimental)" } else { "" });
                     let dev = deck_id(i);
-                    host.add_device(&dev, Layout { cols: i.cols, rows: i.rows, strip: i.keys - i.grid_keys, dials: i.dials });
+                    host.add_device(&dev, Layout { cols: i.cols, rows: i.rows, strip: i.keys - i.grid_keys, dials: i.dials, lcd: i.lcd });
                     let mut o = Open { dev, prev: vec![false; i.keys], deck, drawn: 0 };
                     if let Err(e) = redraw(&host, &mut o) {
                         eprintln!("initial draw failed: {e:#}");
@@ -105,6 +119,9 @@ pub fn run(host: Arc<Host>) {
                         break;
                     }
                 }
+            }
+            if host.logo_state(&o.dev) == Some(LogoWrite::Pending) {
+                write_logo(&host, o);
             }
             if o.drawn != host.version.load(Ordering::SeqCst) && redraw(&host, o).is_err() {
                 dead.push(id.clone());

@@ -5,7 +5,7 @@ use crate::perms::Perm;
 use crate::text_input::TextInput;
 use gpui::{prelude::*, *};
 use opendeck_core::edit::{describe, hex_color, parse_hex_color};
-use opendeck_core::host::context;
+use opendeck_core::host::{context, LogoWrite};
 use opendeck_core::hotkey::{Mod, Modifier, Side};
 use opendeck_core::plugins::{Cmd, Launch};
 use opendeck_core::profile::{Action, KeyCfg, Profile};
@@ -1162,6 +1162,59 @@ impl Editor {
         .detach();
     }
 
+    /// Save the whole wallpaper at the deck's screen size, for the vendor app's boot-logo setting.
+    fn export_wallpaper(&mut self, cx: &mut Context<Self>) {
+        if self.draft != self.base {
+            self.save(cx);
+        }
+        let Some(img) = self.host.wallpaper_canvas(&self.dev, 85) else { return };
+        let (w, h) = (img.width(), img.height());
+        let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from).unwrap_or_default();
+        let rx = cx.prompt_for_new_path(&home.join("Downloads"), Some(&format!("deck-wallpaper-{w}x{h}.png")));
+        cx.spawn(async move |this: WeakEntity<Editor>, cx: &mut AsyncApp| {
+            let Ok(Ok(Some(path))) = rx.await else { return };
+            let res = img.save(&path);
+            let _ = this.update(cx, |ed, cx| {
+                ed.status = Some(match res {
+                    Ok(()) => {
+                        cx.reveal_path(&path);
+                        (format!("Saved {w}×{h} picture: set it as the boot logo in the StreamDock app"), false)
+                    }
+                    Err(e) => (format!("Saving failed: {e}"), true),
+                });
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// EXPERIMENTAL: write the wallpaper into the deck's boot logo after a warning.
+    fn write_logo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.draft != self.base {
+            self.save(cx);
+        }
+        let rx = window.prompt(
+            PromptLevel::Warning,
+            "Write the wallpaper into the deck? (experimental)",
+            Some(
+                "This replaces the deck's boot logo, the picture between the keys. It is stored in the deck's \
+                 flash memory and stays after unplugging.\n\nThis uses an undocumented command. If it goes wrong \
+                 the deck may show a broken picture or, in the worst case, stop starting up. Do not unplug the \
+                 deck while it is writing (a few seconds). Do it only once per picture, not repeatedly.\n\n\
+                 The safe way is the StreamDock app: use \"Export for StreamDock app\" instead.",
+            ),
+            &["Write to deck", "Cancel"],
+            cx,
+        );
+        let (host, dev) = (self.host.clone(), self.dev.clone());
+        cx.spawn(async move |_: WeakEntity<Editor>, _: &mut AsyncApp| {
+            if rx.await == Ok(0) {
+                host.request_logo(&dev);
+            }
+        })
+        .detach();
+    }
+
     fn install_plugin(&mut self, cx: &mut Context<Self>) {
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: true,
@@ -1791,6 +1844,7 @@ impl Editor {
             );
         }
         let wp = self.draft.background.clone();
+        let lcd = self.host.layout(&self.dev).and_then(|l| l.lcd);
         let wp_name = wp.as_deref().map(|p| std::path::Path::new(p).file_name().map_or(p.to_string(), |n| n.to_string_lossy().into_owned()));
         col = col.child(
             card("Wallpaper")
@@ -1808,7 +1862,34 @@ impl Editor {
                                 cx.notify();
                             })))
                         }),
-                ),
+                )
+                .when_some(lcd.filter(|_| wp.is_some()), |c, l| {
+                    let st = match self.host.logo_state(&self.dev) {
+                        Some(LogoWrite::Pending | LogoWrite::Writing) => Some(("Writing to the deck… do not unplug it.".to_string(), WARN)),
+                        Some(LogoWrite::Done(Ok(()))) => Some(("Written. Replug the deck if the gaps still show the old picture.".to_string(), MUTED)),
+                        Some(LogoWrite::Done(Err(e))) => Some((format!("Writing failed: {e}"), DANGER)),
+                        None => None,
+                    };
+                    c.child(section("Between the keys"))
+                        .child(caption(&format!(
+                            "This deck is one {}×{} screen; the gaps between keys show its boot logo. Set the same picture there so the wallpaper fills the whole screen.",
+                            l.w, l.h
+                        )))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .gap_2()
+                                .child(button("wp-export", "Export for StreamDock app…", false).on_click(cx.listener(|this, _, _, cx| this.export_wallpaper(cx))))
+                                .child(
+                                    button("wp-logo", "⚠ Write to deck (experimental)…", false)
+                                        .text_color(rgb(WARN))
+                                        .on_click(cx.listener(|this, _, window, cx| this.write_logo(window, cx))),
+                                ),
+                        )
+                        .child(caption("Writing to the deck is experimental: it changes the deck's stored boot logo. The StreamDock app is the safe way."))
+                        .when_some(st, |c, (t, color)| c.child(div().text_sm().text_color(rgb(color)).child(t)))
+                }),
         );
         col = col.child(
             card("Layout")

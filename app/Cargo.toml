@@ -1,8 +1,13 @@
 [package]
 name = "opendeckos"
-version = "0.1.4"
+version = "0.1.5"
 edition = "2021"
 license = "MIT"
+
+[target.'cfg(windows)'.dependencies]
+# Tray icon (tray_win.rs); both already come with gpui.
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_System_LibraryLoader", "Win32_Graphics_Gdi"] }
+raw-window-handle = "0.6"
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"
@@ -19,7 +24,7 @@ tokio = { version = "1", features = ["rt-multi-thread"] }
 # so build-time shader compilation fails unless `xcodebuild -downloadComponent MetalToolchain` was run.
 [target.'cfg(target_os = "macos")'.dependencies]
 gpui = { version = "0.2.2", features = ["runtime_shaders"] }
-# Dock icon when run without the .app bundle (cargo run).
+# Dock icon when run without the .app bundle (cargo run); menu bar icon (tray.rs).
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSEvent", "NSImage", "NSResponder"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSData"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSEvent", "NSImage", "NSResponder", "NSRunningApplication", "NSStatusBar", "NSStatusItem", "NSStatusBarButton", "NSButton", "NSControl", "NSView", "NSMenu", "NSMenuItem"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSData", "NSString", "NSGeometry"] }
