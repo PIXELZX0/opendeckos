@@ -9,11 +9,12 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Application ID from discord.com/developers/applications; its name is the "game" Discord shows.
-/// Set at build or run time with `OPENDECK_DISCORD_CLIENT_ID`; presence is off without one.
+/// `OPENDECK_DISCORD_CLIENT_ID` at run or build time overrides the project's own app.
 pub fn client_id() -> Option<String> {
     std::env::var("OPENDECK_DISCORD_CLIENT_ID")
         .ok()
         .or_else(|| option_env!("OPENDECK_DISCORD_CLIENT_ID").map(Into::into))
+        .or_else(|| Some("1579507312937140284".into()))
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
 }
