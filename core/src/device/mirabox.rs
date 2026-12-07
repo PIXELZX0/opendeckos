@@ -82,7 +82,7 @@ const fn hsv(vid: u16, pid: u16, vendor: &'static str, name: &'static str) -> Mo
 }
 /// HSV293S screen: 854x480 upright (StreamDock SDK "293S V2": boot logo 854x480, 270°, raw BGR888).
 /// ponytail: key centres assume 6 even columns (5 + side strip) and 3 even rows; not measured.
-/// Calibrate with OPENDECK_LCD=x0,y0,dx,dy.
+/// Calibrate with OPENDECK_LCD=x0,y0,dx,dy, or per profile in the editor (Profile::lcd_fit).
 const HSV293S_LCD: Lcd = Lcd { w: 854, h: 480, x0: 71, y0: 80, dx: 142, dy: 160, key: 85 };
 const fn hsv_rev2(vid: u16, pid: u16, name: &'static str) -> Model {
     Model { image: 95, extra_image: 82, proto: 3, ..hsv(vid, pid, "Ajazz", name) }

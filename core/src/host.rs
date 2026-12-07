@@ -228,6 +228,7 @@ impl Host {
                         pages: vec![Page { name: "Home".into(), ..Default::default() }],
                         apps: vec![],
                         background: None,
+                        lcd_fit: [0; 4],
                     }
                 };
                 let d = Deck::new(vec![p], 0);
@@ -693,7 +694,7 @@ impl Host {
         let (dev, _, index) = parse_context(ctx)?;
         let p = self.profile(&dev);
         p.background.as_deref().filter(|s| !s.trim().is_empty())?;
-        let lcd = self.layout(&dev).and_then(|l| l.lcd);
+        let lcd = self.layout(&dev).and_then(|l| l.lcd).map(|l| l.fitted(p.lcd_fit));
         if index >= p.cols * p.rows + if lcd.is_some() { p.strip } else { 0 } {
             return None;
         }
@@ -787,6 +788,11 @@ mod tests {
         assert_eq!(px(0), [255, 0, 0]);
         assert_eq!(px(1), [0, 0, 255], "second key sits past the gap");
         assert_eq!(h.wallpaper_canvas("D", 10).unwrap().width(), 100);
+        // Spread columns 50 px less: key 1 now cut from the red half.
+        let mut p = h.profile("D");
+        p.lcd_fit = [0, 0, -50, 0];
+        h.set_profile("D", p).unwrap();
+        assert_eq!(h.render_key("D", 0, 1, 10).get_pixel(5, 5).0, [255, 0, 0]);
         let _ = std::fs::remove_dir_all(dir);
     }
     #[test]

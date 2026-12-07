@@ -113,6 +113,14 @@ pub struct Profile {
     /// Wallpaper spread over the key grid (image path); keys with the default colour show it through.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background: Option<String>,
+    /// One-screen decks: nudge where key tiles are cut from the wallpaper so they line up with the
+    /// boot logo between the keys, in screen px: [move right, move down, wider columns, taller rows].
+    #[serde(default, skip_serializing_if = "is_zero4")]
+    pub lcd_fit: [i32; 4],
+}
+
+fn is_zero4(v: &[i32; 4]) -> bool {
+    *v == [0; 4]
 }
 
 /// A hardware deck's profiles (`devices/<model>.json`); `active` is the one shown.
@@ -166,6 +174,7 @@ impl Default for Profile {
             strip: 0,
             apps: vec![],
             background: None,
+            lcd_fit: [0; 4],
             pages: vec![
                 Page {
                     name: "Home".into(),

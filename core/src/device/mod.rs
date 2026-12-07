@@ -41,6 +41,12 @@ pub struct Lcd {
 }
 
 impl Lcd {
+    /// Key centres moved by `f` = [x, y, column spacing, row spacing] (see `Profile::lcd_fit`).
+    pub fn fitted(mut self, f: [i32; 4]) -> Self {
+        let add = |v: u32, d: i32| (v as i32 + d).max(0) as u32;
+        (self.x0, self.y0, self.dx, self.dy) = (add(self.x0, f[0]), add(self.y0, f[1]), add(self.dx, f[2]), add(self.dy, f[3]));
+        self
+    }
     /// Top-left corner of key `i` on the screen (grid keys, then side keys in the next column).
     pub fn key_origin(&self, i: usize, cols: usize, rows: usize) -> (u32, u32) {
         let (c, r) = if i < cols * rows { (i % cols, i / cols) } else { (cols, i - cols * rows) };
