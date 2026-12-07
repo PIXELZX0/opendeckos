@@ -109,7 +109,8 @@ const fn n4(vid: u16, pid: u16, vendor: &'static str, name: &'static str) -> Mod
 
 /// Add your device here after checking `opendeckd --list-hid`.
 pub const MODELS: &[Model] = &[
-    Model { lcd: Some(HSV293S_LCD), ..hsv(0x5548, 0x6670, "Mirabox", "Mirabox HSV293S") },
+    // Side keys take 80x80 (StreamDock SDK StreamDock293s.secondscreen_image_format).
+    Model { lcd: Some(HSV293S_LCD), extra_image: 80, ..hsv(0x5548, 0x6670, "Mirabox", "Mirabox HSV293S") },
     hsv(0x5548, 0x6674, "Ajazz", "Ajazz AKP153"),
     hsv(0x0300, 0x1010, "Ajazz", "Ajazz AKP153E"),
     hsv(0x0300, 0x1020, "Ajazz", "Ajazz AKP153R"),
