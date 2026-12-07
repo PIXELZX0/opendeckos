@@ -73,6 +73,18 @@ impl Deck {
     fn profile(&self) -> &Profile {
         &self.profiles[self.active]
     }
+    /// Turn single-line profiles saved the other way round (AU05 used to be 3x1, now 1x3) to the
+    /// hardware's shape. Key indices stay the same, so nothing moves. True if anything changed.
+    fn fit(&mut self, l: Layout) -> bool {
+        let mut changed = false;
+        for p in &mut self.profiles {
+            if (p.cols, p.rows) == (l.rows, l.cols) && l.cols.min(l.rows) == 1 && l.cols != l.rows {
+                (p.cols, p.rows) = (l.cols, l.rows);
+                changed = true;
+            }
+        }
+        changed
+    }
     /// Show profile `i` from its first page.
     fn show(&mut self, i: usize) {
         if i != self.active {
@@ -162,9 +174,19 @@ impl Host {
 
     /// Make sure `dev` has profiles: load its file, or start one shaped like the hardware.
     pub fn add_device(&self, dev: &str, layout: Layout) {
-        if let Some(d) = self.decks.lock().unwrap().get_mut(dev) {
-            d.layout = Some(layout);
-            return;
+        {
+            let mut decks = self.decks.lock().unwrap();
+            if let Some(d) = decks.get_mut(dev) {
+                d.layout = Some(layout);
+                if d.fit(layout) {
+                    if let Err(e) = self.persist(dev, d) {
+                        eprintln!("saving profile for {dev}: {e}");
+                    }
+                    drop(decks);
+                    self.notify();
+                }
+                return;
+            }
         }
         let path = self.path_for(dev);
         let file = path.as_deref().filter(|p| p.exists()).and_then(|p| DeviceFile::load(p).ok());
@@ -195,6 +217,11 @@ impl Host {
             }
         };
         deck.layout = Some(layout);
+        if deck.fit(layout) {
+            if let Err(e) = self.persist(dev, &deck) {
+                eprintln!("saving profile for {dev}: {e}");
+            }
+        }
         self.decks.lock().unwrap().entry(dev.to_string()).or_insert(deck);
         self.notify();
     }
@@ -676,6 +703,11 @@ mod tests {
         let h2 = Host::new(Profile::default(), "t".into()).with_path(dir.join("p.json"));
         h2.add_device("Ulanzi AU05", lay);
         assert_eq!(h2.profile("Ulanzi AU05").name, "Edited");
+        // A profile saved sideways is turned to the hardware's shape (upright AU05).
+        let h3 = Host::new(Profile::default(), "t".into()).with_path(dir.join("p.json"));
+        h3.add_device("Ulanzi AU05", Layout { cols: 1, rows: 3, strip: 3, dials: 1 });
+        let p = h3.profile("Ulanzi AU05");
+        assert_eq!((p.cols, p.rows, p.name.as_str()), (1, 3, "Edited"));
         assert_eq!(parse_context(&context("Ulanzi AU05", 2, 5)), Some(("Ulanzi AU05".into(), 2, 5)));
         let _ = std::fs::remove_dir_all(dir);
     }

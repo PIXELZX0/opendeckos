@@ -1,6 +1,6 @@
-//! Native profile editor laid out like the Stream Deck app: key canvas in the middle, action list
-//! on the right (drag an action onto a key), settings for the selected key below the canvas.
-//! Changes are saved automatically.
+//! Native profile editor laid out like Logi Options+: a home screen with every deck, and a deck
+//! screen with sections on the left, the deck in the middle and the selected key plus the action
+//! library on the right (drag an action onto a key, or click one). Changes are saved automatically.
 use crate::text_input::TextInput;
 use gpui::{prelude::*, *};
 use opendeck_core::edit::{describe, hex_color, parse_hex_color};
@@ -14,23 +14,39 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-// Dark theme close to the Stream Deck app.
-const HEADER: u32 = 0x161616;
-const CANVAS: u32 = 0x1e1e1e;
-const PANEL: u32 = 0x262626;
-const SIDEBAR: u32 = 0x232323;
-const HOVER: u32 = 0x2f2f2f;
-const LINE: u32 = 0x333333;
-const FG: u32 = 0xececec;
-const MUTED: u32 = 0x8e8e8e;
-const ACCENT: u32 = 0x3d7bf7;
+// Flat dark theme with a teal accent, close to Logi Options+.
+const BG: u32 = 0x1a1a1a;
+const PANEL: u32 = 0x222222;
+const RAISED: u32 = 0x2b2b2b;
+const HOVER: u32 = 0x2d2d2d;
+const LINE: u32 = 0x303030;
+const FG: u32 = 0xf2f2f2;
+const MUTED: u32 = 0x8a8a8a;
+const ACCENT: u32 = 0x4fe3c1;
+const ON_ACCENT: u32 = 0x0d0d0d;
+const CHIP: u32 = 0x0c0c0c;
+const OK: u32 = 0x4cc38a;
 const KEY_EMPTY: u32 = 0x121212;
 const DANGER: u32 = 0xe5534b;
 const WARN: u32 = 0xd9a32a;
-const KEY: f32 = 92.0;
+const KEY: f32 = 84.0;
 const FACE_PX: u32 = 144;
 
 const PALETTE: [u32; 10] = [0x000000, 0x20242f, 0x1e5ac8, 0xc84632, 0x28963c, 0x5a3ca0, 0xc89614, 0x0e8c8c, 0xb43c78, 0x6e6e78];
+
+#[derive(Clone, Copy, PartialEq)]
+enum Screen {
+    Home,
+    Device,
+}
+
+/// Sections of the deck screen (left menu).
+#[derive(Clone, Copy, PartialEq)]
+enum Nav {
+    Keys,
+    Pages,
+    Profile,
+}
 
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
@@ -180,12 +196,80 @@ fn button(id: impl Into<ElementId>, text: impl Into<SharedString>, primary: bool
         .px_3()
         .py_1()
         .rounded_md()
-        .bg(rgb(if primary { ACCENT } else { 0x323232 }))
+        .bg(rgb(if primary { ACCENT } else { RAISED }))
         .text_sm()
-        .text_color(rgb(FG))
+        .text_color(rgb(if primary { ON_ACCENT } else { FG }))
+        .when(primary, |d| d.font_weight(FontWeight::SEMIBOLD))
         .cursor_pointer()
         .hover(|s| s.opacity(0.85))
         .child(text.into())
+}
+
+/// Round icon button (back, +, ‹ ›).
+fn icon_btn(id: impl Into<ElementId>, g: &'static str) -> Stateful<Div> {
+    div().id(id).size(px(28.)).flex_none().flex().items_center().justify_center().rounded_full().cursor_pointer().text_color(rgb(FG)).hover(|s| s.bg(rgb(HOVER))).child(g)
+}
+
+fn title(t: impl Into<SharedString>) -> Div {
+    div().text_3xl().font_weight(FontWeight::BOLD).child(t.into())
+}
+
+/// Small section label inside panels.
+fn section(t: &str) -> Div {
+    div().pt_2().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(rgb(MUTED)).child(t.to_uppercase())
+}
+
+/// Black chip with a status dot, like the battery chip of Logi Options+.
+fn status_chip(on: bool, text: impl Into<SharedString>) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .px_3()
+        .py(px(6.))
+        .rounded_md()
+        .bg(rgb(CHIP))
+        .border_1()
+        .border_color(rgb(LINE))
+        .text_sm()
+        .child(div().size(px(8.)).rounded_full().bg(rgb(if on { OK } else { 0x555555 })))
+        .child(text.into())
+}
+
+/// Small picture of a deck for the home screen: key colours of the page it shows.
+fn mini_deck(p: &Profile, page: usize, dials: usize) -> Div {
+    let cell = |k: Option<&KeyCfg>| {
+        let c = match k {
+            Some(k) if k.color != [0, 0, 0] => u32::from_be_bytes([0, k.color[0], k.color[1], k.color[2]]),
+            Some(_) => 0x303030,
+            None => KEY_EMPTY,
+        };
+        div().size(px(26.)).rounded(px(6.)).bg(rgb(c)).border_1().border_color(rgb(0x2a2a2a))
+    };
+    let mut grid = div().flex().flex_col().gap(px(6.));
+    for r in 0..p.rows {
+        let mut row = div().flex().gap(px(6.));
+        for c in 0..p.cols {
+            row = row.child(cell(p.key(page, r * p.cols + c)));
+        }
+        grid = grid.child(row);
+    }
+    // An upright deck (one column, AU05) has its dial on top; others have keys first.
+    let upright = p.cols == 1 && p.rows > 1;
+    let dials = if dials * 3 <= p.strip { dials } else { 0 };
+    let mut knobs = div().flex().when(!upright, |d| d.flex_col()).gap(px(6.));
+    for _ in 0..dials {
+        knobs = knobs.child(div().size(px(26.)).rounded_full().bg(rgb(0x202020)).border_2().border_color(rgb(0x3a3a3a)));
+    }
+    // ponytail: shows at most one column of side keys.
+    let plain = p.strip - dials * 3;
+    let mut side = div().flex().flex_col().gap(px(6.)).pl(px(10.)).border_l_1().border_color(rgb(0x262626));
+    for n in 0..plain.min(p.rows.max(1)) {
+        side = side.child(cell(p.key(page, p.cols * p.rows + n)));
+    }
+    let deck = div().flex().when(upright, |d| d.flex_col().items_center()).gap(px(10.)).p(px(14.)).rounded(px(16.)).bg(rgb(0x0b0b0b)).border_1().border_color(rgb(0x262626)).shadow_lg();
+    let deck = if upright { deck.when(dials > 0, |d| d.child(knobs)).child(grid) } else { deck.child(grid).when(plain > 0, |d| d.child(side)).when(dials > 0, |d| d.child(knobs)) };
+    deck
 }
 
 fn caption(t: &str) -> Div {
@@ -253,6 +337,8 @@ pub struct Editor {
     /// Key copied with the right-click menu.
     clip: Option<KeyCfg>,
     rec_focus: FocusHandle,
+    screen: Screen,
+    nav: Nav,
     /// Newer release found on GitHub; `updating` while it downloads.
     update: Option<crate::update::Release>,
     updating: bool,
@@ -331,6 +417,8 @@ impl Editor {
             menu: None,
             clip: None,
             rec_focus: cx.focus_handle(),
+            screen: Screen::Home,
+            nav: Nav::Keys,
             update: None,
             updating: false,
         };
@@ -572,23 +660,6 @@ impl Editor {
     }
 
     /// Profiles of the deck: pick, add, rename, bind to apps, delete. Pages live inside a profile.
-    fn profile_bar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let bar = div().flex().items_center().gap_2().px_4().py_2().flex_none().bg(rgb(PANEL)).border_b_1().border_color(rgb(LINE)).text_sm();
-        if self.dev.is_empty() {
-            return bar.child(div().text_color(rgb(MUTED)).child("Remote deck (iPhone/iPad): one profile"));
-        }
-        let (names, active) = self.host.profiles(&self.dev);
-        let mut bar = bar.child(div().text_color(rgb(MUTED)).child("PROFILE"));
-        for (i, n) in names.into_iter().enumerate() {
-            bar = bar.child(button(("prof", i), n, i == active).on_click(cx.listener(move |this, _, _, cx| this.select_profile(i, cx))));
-        }
-        bar.child(button("add-prof", "+ Profile", false).on_click(cx.listener(|this, _, _, cx| this.add_profile(cx))))
-            .child(div().w(px(12.)))
-            .child(div().w(px(150.)).child(self.profile_name.clone()))
-            .child(div().flex_1().min_w_0().child(self.profile_apps.clone()))
-            .child(button("del-prof", "Delete profile", false).text_color(rgb(DANGER)).on_click(cx.listener(|this, _, _, cx| this.delete_profile(cx))))
-    }
-
     fn on_label(&mut self, cx: &mut Context<Self>) {
         let t = self.label.read(cx).text().replace("\\n", "\n");
         if let Some(k) = self.key_mut() {
@@ -720,7 +791,7 @@ impl Editor {
                 .rounded_sm()
                 .text_sm()
                 .text_color(rgb(if !on { MUTED } else if danger { DANGER } else { FG }))
-                .when(on, |d| d.cursor_pointer().hover(|s| s.bg(rgb(ACCENT)).text_color(rgb(FG))).on_click(cx.listener(move |this, _, _, cx| this.menu_cmd(id, cx))))
+                .when(on, |d| d.cursor_pointer().hover(|s| s.bg(rgb(ACCENT)).text_color(rgb(ON_ACCENT))).on_click(cx.listener(move |this, _, _, cx| this.menu_cmd(id, cx))))
                 .child(text)
         };
         Some(deferred(
@@ -907,7 +978,7 @@ impl Editor {
             .border_color(if selected { rgb(ACCENT) } else { rgb(0x2a2a2a) })
             .cursor_pointer()
             .when(!selected, |d| d.hover(|s| s.border_color(rgb(0x555555))))
-            .drag_over::<DragAction>(|s, _, _, _| s.border_color(rgb(ACCENT)).bg(rgb(0x1c2740)))
+            .drag_over::<DragAction>(|s, _, _, _| s.border_color(rgb(ACCENT)).bg(rgb(0x14302a)))
             .drag_over::<DragKey>(|s, _, _, _| s.border_color(rgb(ACCENT)))
             .on_drop(cx.listener(move |this, d: &DragAction, _, cx| this.assign(i, d, cx)))
             .on_drop(cx.listener(move |this, d: &DragKey, _, cx| this.move_key(d.index, i, cx)))
@@ -977,64 +1048,202 @@ impl Editor {
         cx.notify();
     }
 
-    fn header(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+
+    // ---- screens ---------------------------------------------------------------------------
+
+    /// Open a deck from the home screen.
+    fn open_dev(&mut self, dev: String, cx: &mut Context<Self>) {
+        self.dev_chosen = true;
+        self.select_dev(dev, cx);
+        self.screen = Screen::Device;
+        self.nav = Nav::Keys;
+        self.sel = None;
+        self.sync_inputs(cx);
+        cx.notify();
+    }
+
+    fn go_home(&mut self, cx: &mut Context<Self>) {
+        self.screen = Screen::Home;
+        self.sel = None;
+        self.recording = false;
+        self.menu = None;
+        self.search.update(cx, |i, cx| i.set_text("", cx));
+        cx.notify();
+    }
+
+    fn update_button(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let r = self.update.as_ref().filter(|_| !self.updating)?;
+        Some(button("update", format!("Update to {}", r.version), true).on_click(cx.listener(|this, _, _, cx| this.install_update(cx))))
+    }
+
+    /// Home: every known deck as a card, like the device list of Logi Options+.
+    fn home(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let connected = self.host.devices();
-        let mut tabs = div().flex().items_center().gap_1();
+        let mut cards = div().flex().flex_wrap().justify_center().items_end().gap(px(40.));
         for (n, dev) in self.host.decks().into_iter().enumerate() {
             let on = dev.is_empty() || connected.contains(&dev);
             let name = if dev.is_empty() { "Remote deck".to_string() } else { dev.clone() };
-            let sel = dev == self.dev;
-            tabs = tabs.child(
+            let state = if dev.is_empty() { "iPhone / iPad" } else if on { "Connected" } else { "Not connected" };
+            let preview = mini_deck(&self.host.profile(&dev), self.host.page(&dev), self.host.layout(&dev).map_or(0, |l| l.dials));
+            cards = cards.child(
                 div()
-                    .id(("dev", n))
+                    .id(("deck", n))
                     .flex()
+                    .flex_col()
                     .items_center()
-                    .gap_2()
-                    .px_3()
-                    .py_1()
-                    .rounded_md()
+                    .gap_4()
+                    .px_8()
+                    .py_6()
+                    .rounded(px(20.))
                     .cursor_pointer()
-                    .bg(rgb(if sel { 0x2d3b55 } else { 0x262626 }))
-                    .border_1()
-                    .border_color(rgb(if sel { ACCENT } else { 0x262626 }))
-                    .hover(|s| s.bg(rgb(0x333333)))
-                    .child(div().size(px(8.)).rounded_full().bg(rgb(if on { 0x4cc38a } else { 0x555555 })))
-                    .child(div().text_sm().child(name))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.dev_chosen = true;
-                        this.select_dev(dev.clone(), cx)
-                    })),
+                    .hover(|s| s.bg(rgb(PANEL)))
+                    .on_click(cx.listener(move |this, _, _, cx| this.open_dev(dev.clone(), cx)))
+                    .child(preview.when(!on, |d| d.opacity(0.4)))
+                    .child(div().text_base().font_weight(FontWeight::SEMIBOLD).child(name))
+                    .child(status_chip(on, state)),
             );
         }
-        let saving = if let Some((msg, err)) = self.status.clone() {
-            div().text_sm().text_color(rgb(if err { DANGER } else { 0x4cc38a })).child(msg)
+        let status = self.status.clone().map(|(msg, err)| div().text_sm().text_color(rgb(if err { DANGER } else { OK })).child(msg));
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(div().flex().items_center().gap_4().px_8().pt_6().flex_none().child(title("Hello")).child(div().flex_1()).children(status).children(self.update_button(cx)))
+            .child(
+                div().id("decks").flex_1().min_h_0().overflow_y_scroll().flex().flex_col().items_center().p_8().child(
+                    div()
+                        .my_auto()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap_6()
+                        .child(cards)
+                        .child(caption("Plug in a Stream Deck–style device over USB and it shows up here.")),
+                ),
+            )
+            .child(
+                div()
+                    .px_8()
+                    .pb_5()
+                    .flex_none()
+                    .flex()
+                    .child(div().px_3().py(px(6.)).rounded_md().bg(rgb(CHIP)).border_1().border_color(rgb(LINE)).text_xs().text_color(rgb(MUTED)).child(self.remote.clone())),
+            )
+            .into_any_element()
+    }
+
+    /// Profiles as tabs in the top right (Logi Options+ puts its app profiles there).
+    fn profile_tabs(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        if self.dev.is_empty() {
+            return div().into_any_element();
+        }
+        let (names, active) = self.host.profiles(&self.dev);
+        let mut row = div().flex().items_center().gap_1();
+        for (i, n) in names.into_iter().enumerate() {
+            let on = i == active;
+            row = row.child(
+                div()
+                    .id(("prof", i))
+                    .px_3()
+                    .pt_1()
+                    .pb(px(6.))
+                    .cursor_pointer()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(if on { FG } else { MUTED }))
+                    .border_b_2()
+                    .border_color(rgb(if on { ACCENT } else { BG }))
+                    .hover(|s| s.text_color(rgb(FG)))
+                    .child(n)
+                    .on_click(cx.listener(move |this, _, _, cx| this.select_profile(i, cx))),
+            );
+        }
+        row.child(icon_btn("add-prof", "+").ml_2().on_click(cx.listener(|this, _, _, cx| this.add_profile(cx)))).into_any_element()
+    }
+
+    fn nav_item(&self, nav: Nav, g: &'static str, text: &'static str, cx: &mut Context<Self>) -> Stateful<Div> {
+        let on = self.nav == nav;
+        div()
+            .id(("nav", nav as usize))
+            .flex()
+            .items_center()
+            .gap_3()
+            .px_3()
+            .py_2()
+            .rounded_md()
+            .cursor_pointer()
+            .text_sm()
+            .font_weight(FontWeight::SEMIBOLD)
+            .when(on, |d| d.bg(rgb(ACCENT)).text_color(rgb(ON_ACCENT)))
+            .when(!on, |d| d.hover(|s| s.bg(rgb(HOVER))))
+            .child(div().w(px(18.)).flex().justify_center().child(g))
+            .child(text)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.nav = nav;
+                this.menu = None;
+                cx.notify();
+            }))
+    }
+
+    /// One deck: back + name on top, sections on the left, the deck in the middle, settings on the right.
+    fn device_view(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let remote = self.dev.is_empty();
+        let name = if remote { "Remote deck".to_string() } else { self.dev.clone() };
+        let top = div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .px_6()
+            .pt_5()
+            .pb_2()
+            .flex_none()
+            .child(icon_btn("back", "←").size(px(36.)).text_xl().on_click(cx.listener(|this, _, _, cx| this.go_home(cx))))
+            .child(title(name))
+            .child(div().flex_1())
+            .child(self.profile_tabs(cx));
+        let side = div()
+            .w(px(180.))
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .px_4()
+            .pt_10()
+            .child(self.nav_item(Nav::Keys, "▦", "Keys", cx))
+            .child(self.nav_item(Nav::Pages, "❐", "Pages", cx))
+            .child(self.nav_item(Nav::Profile, "≡", if remote { "Layout" } else { "Profile & layout" }, cx));
+        let body = match self.nav {
+            Nav::Keys => div().flex_1().min_w_0().flex().child(div().flex_1().min_w_0().flex().flex_col().child(self.canvas(cx))).child(self.panel(cx)).into_any_element(),
+            Nav::Pages => self.pages_view(cx),
+            Nav::Profile => self.profile_view(cx),
+        };
+        let connected = remote || self.host.devices().contains(&self.dev);
+        let save = if let Some((msg, err)) = self.status.clone() {
+            div().text_sm().text_color(rgb(if err { DANGER } else { OK })).child(msg)
         } else if self.draft != self.base {
             div().text_sm().text_color(rgb(MUTED)).child("Saving…")
         } else {
             div().text_sm().text_color(rgb(MUTED)).child("All changes saved")
         };
-        div()
+        let bottom = div()
             .flex()
             .items_center()
-            .gap_4()
-            .px_4()
-            .h(px(52.))
+            .gap_3()
+            .px_6()
+            .pb_5()
+            .pt_2()
             .flex_none()
-            .bg(rgb(HEADER))
-            .border_b_1()
-            .border_color(rgb(LINE))
-            .child(tabs)
+            .child(status_chip(connected, if remote { "Remote deck" } else if connected { "Connected" } else { "Not connected" }))
+            .child(save)
             .child(div().flex_1())
-            .child(saving)
-            .children(self.update.as_ref().filter(|_| !self.updating).map(|r| {
-                button("update", format!("Update to {}", r.version), true).on_click(cx.listener(|this, _, _, cx| this.install_update(cx)))
-            }))
-            .child(div().w(px(260.)).child(self.search.clone()))
+            .children(self.update_button(cx))
+            .when(self.nav == Nav::Keys, |d| d.child(div().w(px(260.)).child(self.search.clone())));
+        div().size_full().flex().flex_col().child(top).child(div().flex().flex_1().min_h_0().child(side).child(body)).child(bottom).into_any_element()
     }
 
     fn canvas(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let query = self.search.read(cx).text().to_string();
-        let base = div().id("canvas").flex_1().min_h_0().bg(rgb(CANVAS)).overflow_y_scroll();
+        let base = div().id("canvas").flex_1().min_h_0().overflow_y_scroll();
         if !query.trim().is_empty() {
             return base.p_5().child(self.search_results(&query, cx)).into_any_element();
         }
@@ -1050,81 +1259,184 @@ impl Editor {
         }
         let (dials, dial0) = self.dials();
         let plain = if dials > 0 { dial0 - grid_keys } else { strip };
-        let mut deck = div().flex().items_center().p(px(22.)).rounded(px(26.)).bg(rgb(0x0b0b0b)).border_1().border_color(rgb(0x2c2c2c)).child(grid);
+        let mut deck = div().flex().items_center().p(px(22.)).rounded(px(26.)).bg(rgb(0x0b0b0b)).border_1().border_color(rgb(0x262626)).shadow_2xl().child(grid);
         if plain > 0 {
-            let mut col = div().flex().flex_col().gap(px(14.)).ml(px(22.)).pl(px(22.)).border_l_1().border_color(rgb(0x2c2c2c));
+            let mut col = div().flex().flex_col().gap(px(14.)).ml(px(22.)).pl(px(22.)).border_l_1().border_color(rgb(0x262626));
             for n in 0..plain {
                 col = col.child(self.key_cell(grid_keys + n, cx));
             }
             deck = deck.child(col);
         }
-        // One dial sits beside the keys (AU05); several sit in a row under them (AKP05/N4).
-        if dials == 1 {
+        // An upright deck (one column, AU05) has its dial on top; otherwise one dial sits beside the
+        // keys and several sit in a row under them (AKP05/N4).
+        if dials == 1 && cols == 1 {
+            deck = div().flex().flex_col().items_center().gap(px(22.)).p(px(22.)).rounded(px(26.)).bg(rgb(0x0b0b0b)).border_1().border_color(rgb(0x262626)).shadow_2xl().child(self.knob(dial0, cx)).child(deck.p_0().border_0().shadow_none());
+        } else if dials == 1 {
             deck = deck.child(div().ml(px(22.)).child(self.knob(dial0, cx)));
         } else if dials > 1 {
             let mut row = div().flex().gap(px(22.)).justify_center();
             for d in 0..dials {
                 row = row.child(self.knob(dial0 + d * 3, cx));
             }
-            deck = div().flex().flex_col().items_center().gap(px(18.)).p(px(22.)).rounded(px(26.)).bg(rgb(0x0b0b0b)).border_1().border_color(rgb(0x2c2c2c)).child(deck.p_0().border_0()).child(row);
+            deck = div().flex().flex_col().items_center().gap(px(18.)).p(px(22.)).rounded(px(26.)).bg(rgb(0x0b0b0b)).border_1().border_color(rgb(0x262626)).shadow_2xl().child(deck.p_0().border_0().shadow_none()).child(row);
         }
         // my_auto rather than justify_center: centred when it fits, scrollable (not clipped) when not.
         base.flex()
             .flex_col()
             .items_center()
             .p_6()
-            .child(div().my_auto().flex().flex_col().items_center().gap_5().child(deck).child(self.page_bar(cx)))
+            .child(div().my_auto().flex().flex_col().items_center().gap_8().child(deck).child(self.page_bar(cx)))
             .into_any_element()
     }
 
+    /// Page switcher under the deck: named pages instead of anonymous dots.
     fn page_bar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let n = self.draft.pages.len();
         let page = self.page;
-        let mut dots = div().flex().items_center().gap_2();
-        for i in 0..n {
-            dots = dots.child(
+        let mut tabs = div().flex().flex_wrap().items_center().gap_1();
+        for (i, p) in self.draft.pages.iter().enumerate() {
+            let on = i == page;
+            tabs = tabs.child(
                 div()
-                    .id(("dot", i))
-                    .size(px(if i == page { 10. } else { 8. }))
+                    .id(("pg", i))
+                    .px_3()
+                    .py_1()
                     .rounded_full()
-                    .bg(rgb(if i == page { FG } else { 0x555555 }))
                     .cursor_pointer()
+                    .text_sm()
+                    .when(on, |d| d.bg(rgb(FG)).text_color(rgb(ON_ACCENT)).font_weight(FontWeight::SEMIBOLD))
+                    .when(!on, |d| d.text_color(rgb(MUTED)).hover(|s| s.bg(rgb(HOVER)).text_color(rgb(FG))))
+                    .child(p.name.clone())
                     .on_click(cx.listener(move |this, _, _, cx| this.select_page(i, cx))),
             );
         }
-        let strip = self.draft.strip;
         div()
             .flex()
-            .flex_col()
             .items_center()
-            .gap_3()
-            .child(
+            .gap_1()
+            .p_1()
+            .max_w(px(760.))
+            .rounded_2xl()
+            .bg(rgb(PANEL))
+            .child(icon_btn("prev", "‹").on_click(cx.listener(move |this, _, _, cx| this.select_page((page + n - 1) % n, cx))))
+            .child(tabs)
+            .child(icon_btn("next", "›").on_click(cx.listener(move |this, _, _, cx| this.select_page((page + 1) % n, cx))))
+            .child(div().w(px(1.)).h(px(18.)).mx_1().bg(rgb(LINE)))
+            .child(icon_btn("add-page", "+").on_click(cx.listener(|this, _, _, cx| this.add_page(cx))))
+    }
+
+    fn pages_view(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let mut list = div().flex().flex_col().gap_1();
+        for (i, p) in self.draft.pages.iter().enumerate() {
+            let on = i == self.page;
+            let apps = if p.apps.is_empty() { "Manual".to_string() } else { format!("Auto · {}", p.apps.join(", ")) };
+            list = list.child(
                 div()
+                    .id(("pgrow", i))
                     .flex()
                     .items_center()
                     .gap_3()
-                    .child(button("prev", "‹", false).on_click(cx.listener(move |this, _, _, cx| this.select_page((page + n - 1) % n, cx))))
-                    .child(dots)
-                    .child(button("next", "›", false).on_click(cx.listener(move |this, _, _, cx| this.select_page((page + 1) % n, cx))))
-                    .child(button("add-page", "+ Page", false).on_click(cx.listener(|this, _, _, cx| this.add_page(cx)))),
-            )
+                    .px_4()
+                    .py_3()
+                    .rounded_lg()
+                    .cursor_pointer()
+                    .bg(rgb(if on { RAISED } else { PANEL }))
+                    .border_1()
+                    .border_color(rgb(if on { ACCENT } else { PANEL }))
+                    .hover(|s| s.bg(rgb(RAISED)))
+                    .child(div().w(px(24.)).text_sm().text_color(rgb(MUTED)).child(format!("{}", i + 1)))
+                    .child(div().flex_1().min_w_0().truncate().text_sm().font_weight(FontWeight::SEMIBOLD).child(p.name.clone()))
+                    .child(div().max_w(px(280.)).truncate().text_xs().text_color(rgb(MUTED)).child(apps))
+                    .on_click(cx.listener(move |this, _, _, cx| this.select_page(i, cx))),
+            );
+        }
+        let card = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_5()
+            .rounded_xl()
+            .bg(rgb(PANEL))
+            .child(section("Name"))
+            .child(self.page_name.clone())
+            .child(section("Show automatically while these apps are in front"))
+            .child(self.page_apps.clone())
             .child(
                 div()
                     .flex()
-                    .items_center()
                     .gap_2()
-                    .text_sm()
-                    .text_color(rgb(MUTED))
-                    .child(div().w(px(180.)).child(self.page_name.clone()))
-                    .child(button("pg-left", "◀ Move", false).on_click(cx.listener(|this, _, _, cx| this.move_page(-1, cx))))
-                    .child(button("pg-right", "Move ▶", false).on_click(cx.listener(|this, _, _, cx| this.move_page(1, cx))))
-                    .child(button("del-page", "Delete page", false).text_color(rgb(DANGER)).on_click(cx.listener(|this, _, _, cx| this.delete_page(cx))))
-                    .child(div().w(px(12.)))
-                    .child(format!("Side keys: {strip}"))
-                    .child(button("strip-", "−", false).on_click(cx.listener(|this, _, _, cx| this.change_strip(-1, cx))))
-                    .child(button("strip+", "+", false).on_click(cx.listener(|this, _, _, cx| this.change_strip(1, cx)))),
+                    .pt_3()
+                    .child(button("pg-left", "↑ Move up", false).on_click(cx.listener(|this, _, _, cx| this.move_page(-1, cx))))
+                    .child(button("pg-right", "↓ Move down", false).on_click(cx.listener(|this, _, _, cx| this.move_page(1, cx))))
+                    .child(div().flex_1())
+                    .child(button("del-page", "Delete page", false).text_color(rgb(DANGER)).on_click(cx.listener(|this, _, _, cx| this.delete_page(cx)))),
+            );
+        div()
+            .id("pages")
+            .flex_1()
+            .min_w_0()
+            .overflow_y_scroll()
+            .px_8()
+            .py_4()
+            .child(
+                div()
+                    .max_w(px(720.))
+                    .flex()
+                    .flex_col()
+                    .gap_4()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .child(div().text_xl().font_weight(FontWeight::BOLD).child("Pages"))
+                            .child(div().flex_1())
+                            .child(button("add-page", "+ Add page", true).on_click(cx.listener(|this, _, _, cx| this.add_page(cx)))),
+                    )
+                    .child(list)
+                    .child(card),
             )
-            .child(div().w(px(520.)).text_sm().child(self.page_apps.clone()))
+            .into_any_element()
+    }
+
+    fn profile_view(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let remote = self.dev.is_empty();
+        let card = |t: &str| div().flex().flex_col().gap_2().p_5().rounded_xl().bg(rgb(PANEL)).child(div().text_base().font_weight(FontWeight::SEMIBOLD).child(t.to_string()));
+        let mut col = div().max_w(px(720.)).flex().flex_col().gap_4();
+        if remote {
+            col = col.child(card("Profile").child(caption("The remote deck (iPhone/iPad) has a single profile.")));
+        } else {
+            col = col.child(
+                card("Profile")
+                    .child(section("Name"))
+                    .child(self.profile_name.clone())
+                    .child(section("Switch to this profile while these apps are in front"))
+                    .child(self.profile_apps.clone()),
+            );
+        }
+        col = col.child(
+            card("Layout")
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .text_sm()
+                        .child("Side keys")
+                        .child(div().flex_1())
+                        .child(icon_btn("strip-", "−").bg(rgb(RAISED)).on_click(cx.listener(|this, _, _, cx| this.change_strip(-1, cx))))
+                        .child(div().w(px(28.)).flex().justify_center().child(self.draft.strip.to_string()))
+                        .child(icon_btn("strip+", "+").bg(rgb(RAISED)).on_click(cx.listener(|this, _, _, cx| this.change_strip(1, cx)))),
+                )
+                .child(caption("Extra keys beside the grid: side strips, buttons and dials.")),
+        );
+        if !remote {
+            col = col.child(
+                card("Delete profile")
+                    .child(caption("Removes this profile and all of its pages from the deck."))
+                    .child(div().flex().pt_1().child(button("del-prof", "Delete profile", false).text_color(rgb(DANGER)).on_click(cx.listener(|this, _, _, cx| this.delete_profile(cx))))),
+            );
+        }
+        div().id("profile").flex_1().min_w_0().overflow_y_scroll().px_8().py_4().child(col).into_any_element()
     }
 
     fn search_results(&mut self, query: &str, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1137,7 +1449,7 @@ impl Editor {
                 div()
                     .id(("hit", n))
                     .p_3()
-                    .rounded_md()
+                    .rounded_lg()
                     .bg(rgb(PANEL))
                     .cursor_pointer()
                     .hover(|s| s.bg(rgb(HOVER)))
@@ -1156,7 +1468,36 @@ impl Editor {
         col
     }
 
-    fn sidebar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// Right panel of the Keys section: the selected key on top, the action library below.
+    fn panel(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let dir = self.plugins_dir.clone();
+        div()
+            .w(px(340.))
+            .flex_none()
+            .mr_4()
+            .mb_2()
+            .flex()
+            .flex_col()
+            .rounded_xl()
+            .bg(rgb(PANEL))
+            .overflow_hidden()
+            .child(div().id("panel").flex_1().min_h_0().overflow_y_scroll().child(self.inspector(cx)).child(self.actions(cx)))
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .p_3()
+                    .border_t_1()
+                    .border_color(rgb(LINE))
+                    .child(button("install", "Install plugin…", false).on_click(cx.listener(|this, _, _, cx| this.install_plugin(cx))))
+                    .child(button("plugins-dir", "Plugin folder", false).on_click(move |_, _, _| {
+                        let _ = std::fs::create_dir_all(&dir);
+                        let _ = open::that(&dir);
+                    })),
+            )
+    }
+
+    fn actions(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let q = self.filter.read(cx).text().trim().to_lowercase();
         let matches = |cat: &str, name: &str| q.is_empty() || name.to_lowercase().contains(&q) || cat.to_lowercase().contains(&q);
         let cat = self.host.catalog();
@@ -1187,7 +1528,8 @@ impl Editor {
             groups.push((p.category.clone(), p.icon.clone(), warn, rows));
         }
 
-        let mut list = div().id("actions").flex_1().min_h_0().overflow_y_scroll().flex().flex_col().pb_3();
+        let hint = if self.sel.is_some() { "Click an action to put it on the selected key, or drag it onto any key." } else { "Drag an action onto a key." };
+        let mut list = div().flex().flex_col().pb_3().child(div().flex().flex_col().gap_2().px_4().pt_4().pb_2().child(section("Actions")).child(self.filter.clone()).child(caption(hint)));
         for (gi, (name, icon, warn, rows)) in groups.into_iter().enumerate() {
             if rows.is_empty() {
                 continue;
@@ -1200,7 +1542,7 @@ impl Editor {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .px_3()
+                    .px_4()
                     .py_2()
                     .cursor_pointer()
                     .hover(|s| s.bg(rgb(HOVER)))
@@ -1215,7 +1557,7 @@ impl Editor {
                     .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(name)),
             );
             if let Some(w) = warn {
-                list = list.child(div().px_3().pl(px(34.)).pb_1().text_xs().text_color(rgb(WARN)).child(w));
+                list = list.child(div().px_4().pl(px(34.)).pb_1().text_xs().text_color(rgb(WARN)).child(w));
             }
             if !open {
                 continue;
@@ -1228,9 +1570,11 @@ impl Editor {
                         .flex()
                         .items_center()
                         .gap_3()
-                        .pl(px(30.))
+                        .mx_2()
+                        .pl(px(22.))
                         .pr_3()
                         .py(px(6.))
+                        .rounded_md()
                         .cursor_grab()
                         .hover(|s| s.bg(rgb(HOVER)))
                         .on_drag(drag.clone(), |d: &DragAction, _, _, cx| cx.new(|_| d.clone()))
@@ -1252,48 +1596,18 @@ impl Editor {
             }
         }
         for (dir, err) in &cat.errors {
-            list = list.child(div().px_3().py_1().text_xs().text_color(rgb(DANGER)).child(format!("{}: {err}", dir.file_name().unwrap_or_default().to_string_lossy())));
+            list = list.child(div().px_4().py_1().text_xs().text_color(rgb(DANGER)).child(format!("{}: {err}", dir.file_name().unwrap_or_default().to_string_lossy())));
         }
-
-        let dir = self.plugins_dir.clone();
-        div()
-            .w(px(300.))
-            .flex_none()
-            .h_full()
-            .flex()
-            .flex_col()
-            .bg(rgb(SIDEBAR))
-            .border_l_1()
-            .border_color(rgb(LINE))
-            .child(div().p_3().child(self.filter.clone()))
-            .child(list)
-            .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .p_3()
-                    .border_t_1()
-                    .border_color(rgb(LINE))
-                    .child(button("install", "Install plugin…", true).on_click(cx.listener(|this, _, _, cx| this.install_plugin(cx))))
-                    .child(button("plugins-dir", "Folder", false).on_click(move |_, _, _| {
-                        let _ = std::fs::create_dir_all(&dir);
-                        let _ = open::that(&dir);
-                    })),
-            )
+        list
     }
 
-    fn inspector(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let panel = div()
-            .id("inspector")
-            .h(px(290.))
-            .flex_none()
-            .bg(rgb(PANEL))
-            .border_t_1()
-            .border_color(rgb(LINE))
-            .p_4()
-            .overflow_y_scroll();
+    fn inspector(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let panel = div().flex().flex_col().gap_2().p_4().border_b_1().border_color(rgb(LINE));
         let Some(sel) = self.sel else {
-            return panel.child(caption("Select a key, or drag an action from the list on the right onto a key.")).into_any_element();
+            return panel
+                .child(div().text_base().font_weight(FontWeight::SEMIBOLD).child("No key selected"))
+                .child(caption("Click a key on the deck to change what it does and how it looks."))
+                .into_any_element();
         };
         let grid_keys = self.draft.cols * self.draft.rows;
         let (dials, dial0) = self.dials();
@@ -1307,7 +1621,10 @@ impl Editor {
             format!("Key {}", sel + 1)
         };
         let Some(key) = self.selected().cloned() else {
-            return panel.child(div().text_sm().child(where_)).child(caption("Empty — drag an action here, or click one in the list.")).into_any_element();
+            return panel
+                .child(div().text_base().font_weight(FontWeight::SEMIBOLD).child(where_))
+                .child(caption("Empty. Pick an action below, or drag one onto the key."))
+                .into_any_element();
         };
 
         let cat = self.host.catalog();
@@ -1323,45 +1640,26 @@ impl Editor {
             }
         };
 
-        // Left: what the key looks like.
-        let mut sw = div().flex().flex_wrap().gap_1();
-        for (n, c) in PALETTE.iter().enumerate() {
-            let col = [(c >> 16) as u8, (c >> 8) as u8, *c as u8];
-            sw = sw.child(
-                div()
-                    .id(("sw", n))
-                    .size(px(20.))
-                    .rounded_md()
-                    .bg(rgb(*c))
-                    .border_2()
-                    .border_color(if key.color == col { rgb(0xffffff) } else { rgb(0x444444) })
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| this.set_color(col, cx))),
-            );
-        }
-        let left = div()
-            .w(px(360.))
-            .flex_none()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(caption("TITLE"))
-            .child(self.label.clone())
-            .child(caption("BACKGROUND"))
-            .child(div().flex().gap_2().items_center().child(sw).child(div().w(px(96.)).child(self.hex.clone())))
-            .child(caption("IMAGE"))
-            .child(self.icon.clone());
+        let mut p = panel.child(
+            div()
+                .flex()
+                .items_center()
+                .gap_3()
+                .pb_1()
+                .child(icon_or_glyph(icon, glyph_txt, 40.))
+                .child(div().flex_1().min_w_0().flex().flex_col().child(div().text_base().font_weight(FontWeight::SEMIBOLD).truncate().child(title)).child(caption(&format!("{subtitle} · {where_}"))))
+                .child(button("del-key", "Remove", false).text_color(rgb(DANGER)).on_click(cx.listener(|this, _, _, cx| this.delete_key(cx)))),
+        );
 
-        // Right: what the key does.
-        let mut right = div().flex_1().min_w_0().flex().flex_col().gap_2();
+        // What the key does.
         if kind.has_text() {
             let hint = match kind {
                 Kind::Url => "URL (https://… or mailto:…)",
-                Kind::Hotkey => "Keys, e.g. cmd+shift+4, ctrl+c, f5, playpause, volumeup",
-                Kind::App => "App name or path, e.g. Safari, /Applications/Slack.app, notepad.exe",
+                Kind::Hotkey => "Keys, e.g. cmd+shift+4, ctrl+c, f5, playpause",
+                Kind::App => "App name or path, e.g. Safari, notepad.exe",
                 _ => "Command (runs on this computer)",
             };
-            right = right.child(caption(hint));
+            p = p.child(section("Action")).child(caption(hint));
             if kind == Kind::Hotkey {
                 let rec = if self.recording {
                     div()
@@ -1374,7 +1672,7 @@ impl Editor {
                         .border_1()
                         .border_color(rgb(DANGER))
                         .text_sm()
-                        .child("● Press the shortcut… (Esc cancels)")
+                        .child("● Press keys… (Esc)")
                         .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| this.record_key(&ev.keystroke, cx)))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.recording = false;
@@ -1387,17 +1685,17 @@ impl Editor {
                         cx.notify();
                     }))
                 };
-                right = right.child(div().flex().gap_2().items_center().child(div().flex_1().child(self.value.clone())).child(rec));
+                p = p.child(div().flex().gap_2().items_center().child(div().flex_1().min_w_0().child(self.value.clone())).child(rec));
             } else {
-                right = right.child(self.value.clone());
+                p = p.child(self.value.clone());
             }
         }
         if let Action::Page { page: target } = key.action {
             let mut pg = div().flex().flex_wrap().gap_2();
-            for (i, p) in self.draft.pages.iter().enumerate() {
-                pg = pg.child(button(("target", i), p.name.clone(), i == target).on_click(cx.listener(move |this, _, _, cx| this.set_target_page(i, cx))));
+            for (i, pgc) in self.draft.pages.iter().enumerate() {
+                pg = pg.child(button(("target", i), pgc.name.clone(), i == target).on_click(cx.listener(move |this, _, _, cx| this.set_target_page(i, cx))));
             }
-            right = right.child(caption("GO TO")).child(pg);
+            p = p.child(section("Go to")).child(pg);
         }
         if let Action::SwitchProfile { profile } = &key.action {
             let mut pg = div().flex().flex_wrap().gap_2();
@@ -1411,48 +1709,54 @@ impl Editor {
                     cx.notify();
                 })));
             }
-            right = right.child(caption("SWITCH TO")).child(pg);
+            p = p.child(section("Switch to")).child(pg);
         }
         if let Action::Plugin { settings, .. } = &key.action {
             match &plugin_def {
                 Some(a) => {
                     if !a.tooltip.is_empty() {
-                        right = right.child(div().text_sm().text_color(rgb(MUTED)).child(a.tooltip.clone()));
+                        p = p.child(div().text_sm().text_color(rgb(MUTED)).child(a.tooltip.clone()));
                     }
                     if a.pi.is_some() && self.web.is_some() {
-                        right = right.child(
-                            div().flex().child(button("pi", "Open action settings ↗", true).on_click(cx.listener(|this, _, _, cx| this.open_inspector(cx)))),
-                        );
+                        p = p.child(div().flex().child(button("pi", "Open action settings ↗", true).on_click(cx.listener(|this, _, _, cx| this.open_inspector(cx)))));
                     } else if a.pi.is_none() {
-                        right = right.child(caption("This action has no settings."));
+                        p = p.child(caption("This action has no settings."));
                     }
                     let mut s = serde_json::to_string(settings).unwrap_or_default();
                     if s.len() > 300 {
                         s = format!("{}…", s.chars().take(300).collect::<String>());
                     }
-                    right = right.child(caption("SETTINGS")).child(div().text_xs().text_color(rgb(MUTED)).font_family("monospace").child(s));
+                    p = p.child(section("Settings")).child(div().text_xs().text_color(rgb(MUTED)).font_family("monospace").child(s));
                 }
-                None => right = right.child(div().text_sm().text_color(rgb(WARN)).child("Install the plugin that provides this action to use it.")),
+                None => p = p.child(div().text_sm().text_color(rgb(WARN)).child("Install the plugin that provides this action to use it.")),
             }
         } else {
-            right = right.child(caption(&describe(&key.action, &self.draft.pages)));
+            p = p.child(caption(&describe(&key.action, &self.draft.pages)));
         }
 
-        panel
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(
+        // How the key looks.
+        let mut sw = div().flex().flex_wrap().gap_1();
+        for (n, c) in PALETTE.iter().enumerate() {
+            let col = [(c >> 16) as u8, (c >> 8) as u8, *c as u8];
+            sw = sw.child(
                 div()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .child(icon_or_glyph(icon, glyph_txt, 32.))
-                    .child(div().flex().flex_col().child(div().text_base().font_weight(FontWeight::SEMIBOLD).child(title)).child(caption(&format!("{subtitle} · {where_}"))))
-                    .child(div().flex_1())
-                    .child(button("del-key", "Delete", false).text_color(rgb(DANGER)).on_click(cx.listener(|this, _, _, cx| this.delete_key(cx)))),
-            )
-            .child(div().flex().gap_6().child(left).child(right))
+                    .id(("sw", n))
+                    .size(px(22.))
+                    .rounded_full()
+                    .bg(rgb(*c))
+                    .border_2()
+                    .border_color(if key.color == col { rgb(ACCENT) } else { rgb(0x444444) })
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_color(col, cx))),
+            );
+        }
+        p.child(section("Title"))
+            .child(self.label.clone())
+            .child(section("Background"))
+            .child(sw)
+            .child(div().w(px(110.)).child(self.hex.clone()))
+            .child(section("Image"))
+            .child(self.icon.clone())
             .into_any_element()
     }
 }
@@ -1463,23 +1767,10 @@ impl Render for Editor {
         if self.recording && !self.rec_focus.is_focused(window) && window.focused(cx).is_some() {
             self.recording = false;
         }
-        div()
-            .size_full()
-            .bg(rgb(CANVAS))
-            .text_color(rgb(FG))
-            .flex()
-            .flex_col()
-            .child(self.header(cx))
-            .child(self.profile_bar(cx))
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_h_0()
-                    .child(div().flex_1().min_w_0().flex().flex_col().child(self.canvas(cx)).child(self.inspector(cx)))
-                    .child(self.sidebar(cx)),
-            )
-            .child(div().px_4().py_1().flex_none().bg(rgb(HEADER)).border_t_1().border_color(rgb(LINE)).text_xs().text_color(rgb(MUTED)).child(self.remote.clone()))
-            .children(self.context_menu(cx))
+        let screen = match self.screen {
+            Screen::Home => self.home(cx),
+            Screen::Device => self.device_view(cx),
+        };
+        div().size_full().bg(rgb(BG)).text_color(rgb(FG)).child(screen).children(self.context_menu(cx))
     }
 }

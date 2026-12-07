@@ -7,7 +7,8 @@
 //! hooks mode on (after the dongle handshake, and with a heartbeat every second) it
 //! reports keys as `8b 10 <code> <1=down|0=up> <index>` instead.
 //!
-//! Logical keys: 0..3 = keys left to right, then the knob as [turn left, press, turn right].
+//! The keypad stands upright: knob on top, three keys under it, so the grid is 1 column x 3 rows.
+//! Logical keys: 0..3 = keys top to bottom, then the knob as [turn left, press, turn right].
 use super::{Deck, DeviceInfo};
 use anyhow::Result;
 use hidapi::HidDevice;
@@ -124,8 +125,8 @@ impl Au05Deck {
             name: "Ulanzi AU05 Vibe Key".into(),
             keys: KEYS,
             grid_keys: 3,
-            cols: 3,
-            rows: 1,
+            cols: 1,
+            rows: 3,
             image_size: 16, // no displays
             dials: 1,
             experimental: true,
