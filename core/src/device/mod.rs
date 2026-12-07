@@ -65,6 +65,12 @@ impl Lcd {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Battery {
+    pub percent: u8,
+    pub charging: bool,
+}
+
 pub trait Deck: Send {
     fn info(&self) -> &DeviceInfo;
     fn set_brightness(&mut self, percent: u8) -> Result<()>;
@@ -82,6 +88,10 @@ pub trait Deck: Send {
     /// It goes to the deck's flash and stays after unplugging; write it rarely.
     fn set_logo(&mut self, _img: &RgbImage) -> Result<()> {
         anyhow::bail!("this deck has no full-screen background")
+    }
+    /// Battery of a wireless deck that reports it.
+    fn battery(&self) -> Option<Battery> {
+        None
     }
     /// Called after a batch of image updates.
     fn flush(&mut self) -> Result<()> {

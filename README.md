@@ -26,7 +26,7 @@ A native desktop app for macOS and Windows (GPUI) drives the hardware, and an iP
 | Ajazz AKP03/E/R (+rev2), Mirabox N3/N3EN | Experimental: 6 display keys + 3 buttons + 3 dials |
 | Ajazz AKP05/E/E Pro/CN Pro, Mirabox N4/N4E/N4 Pro, VSDInside N4, Soomfon CN003, Redragon SS552, Mars Gaming MSD-Pro, Streonor S10 Pro | Experimental: 10 display keys (5×2) + 4 dials. Dial screens and the touch bar are not drawn yet (touch areas act as dial presses) |
 | Ulanzi D200 (`2207:0019`) | Experimental: 13 keys (5×3; the bottom-right two cells are the clock window). Pages are uploaded as one ZIP |
-| Ulanzi AU05 Vibe Key (`fff1:00dd`) | **Verified on hardware** (macOS): 3 keys + knob (turn left, press, turn right). Do not run Ulanzi Studio at the same time (both would get the keys). When OpenDeck OS quits, the keypad goes back to its own shortcuts within a second |
+| Ulanzi AU05 Vibe Key (`fff1:00dd`) | **Verified on hardware** (macOS): 3 keys + knob (turn left, press, turn right). Battery level and charging show next to "Connected". Do not run Ulanzi Studio at the same time (both would get the keys). When OpenDeck OS quits, the keypad goes back to its own shortcuts within a second |
 | Elgato Original (v1) / Mini / Plus / Neo / Pedal | Not implemented |
 
 The AU05 encrypts its reports. OpenDeck OS finds the key in an installed Ulanzi Studio and checks it when the device connects;

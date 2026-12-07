@@ -1473,6 +1473,15 @@ impl Editor {
         Some(button("update", format!("Update to {}", r.version), true).on_click(cx.listener(|this, _, _, cx| this.install_update(cx))))
     }
 
+    /// "Connected", with the battery of wireless decks: "Connected · 80%", "Connected · 80% charging".
+    fn conn_text(&self, dev: &str, on: bool) -> String {
+        match self.host.battery(dev) {
+            _ if !on => "Not connected".into(),
+            Some(b) => format!("Connected · {}%{}", b.percent, if b.charging { " charging" } else { "" }),
+            None => "Connected".into(),
+        }
+    }
+
     /// Home: every known deck as a card, like the device list of Logi Options+.
     fn home(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let connected = self.host.devices();
@@ -1480,7 +1489,7 @@ impl Editor {
         for (n, dev) in self.host.decks().into_iter().enumerate() {
             let on = dev.is_empty() || connected.contains(&dev);
             let name = if dev.is_empty() { "Remote deck".to_string() } else { dev.clone() };
-            let state = if dev.is_empty() { "iPhone / iPad" } else if on { "Connected" } else { "Not connected" };
+            let state = if dev.is_empty() { "iPhone / iPad".to_string() } else { self.conn_text(&dev, on) };
             let preview = mini_deck(&self.host.profile(&dev), self.host.page(&dev), self.host.layout(&dev).map_or(0, |l| l.dials));
             cards = cards.child(
                 div()
@@ -1717,7 +1726,7 @@ impl Editor {
             .pb_5()
             .pt_2()
             .flex_none()
-            .child(status_chip(connected, if remote { "Remote deck" } else if connected { "Connected" } else { "Not connected" }))
+            .child(status_chip(connected, if remote { "Remote deck".to_string() } else { self.conn_text(&self.dev, connected) }))
             .child(save)
             .child(div().flex_1())
             .children(self.update_button(cx))

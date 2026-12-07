@@ -9,7 +9,7 @@
 //!
 //! The keypad stands upright: knob on top, three keys under it, so the grid is 1 column x 3 rows.
 //! Logical keys: 0..3 = keys top to bottom, then the knob as [turn left, press, turn right].
-use super::{Deck, DeviceInfo};
+use super::{Battery, Deck, DeviceInfo};
 use anyhow::Result;
 use hidapi::HidDevice;
 use image::RgbImage;
@@ -92,6 +92,21 @@ pub fn hooks_mode(on: bool) -> Vec<u8> {
     encode(&[0x01, 0x0b, 0x89, 0x04, on as u8])
 }
 
+/// Battery query, as Ulanzi Studio sends it (`+[MessageHelper getDeviceBatteryMessage]`).
+pub fn battery_query() -> Vec<u8> {
+    encode(&[0x01, 0x01, 0x02, 0x01])
+}
+
+/// Battery reply (layout from Studio's `-[MessageHandler handleDeviceMessage:length:]`):
+/// `81 01 02 11 <mV u16 LE> <percent u16 LE> <? u16> <charging> <flags: bit3 full, bit2 off, bits0-1 low>`.
+pub fn parse_battery(m: &[u8]) -> Option<Battery> {
+    if m.len() < 12 || m[..4] != [0x81, 0x01, 0x02, 0x11] {
+        return None;
+    }
+    let percent = u16::from_le_bytes([m[6], m[7]]);
+    (percent <= 100).then_some(Battery { percent: percent as u8, charging: m[10] != 0 })
+}
+
 /// Key event -> (logical key, down). Rotations only report "down".
 pub fn parse_event(m: &[u8]) -> Option<(usize, bool)> {
     if m.len() < 5 || m[0] != 0x8b || m[1] != 0x10 {
@@ -114,6 +129,9 @@ pub struct Au05Deck {
     state: Vec<bool>,
     release_pending: Option<usize>,
     last_beat: Instant,
+    battery: Option<Battery>,
+    /// None = ask at the next read.
+    last_battery_ask: Option<Instant>,
 }
 
 impl Au05Deck {
@@ -133,7 +151,7 @@ impl Au05Deck {
             experimental: true,
             lcd: None,
         };
-        Self { dev, info, state: vec![false; KEYS], release_pending: None, last_beat: Instant::now() }
+        Self { dev, info, state: vec![false; KEYS], release_pending: None, last_beat: Instant::now(), battery: None, last_battery_ask: None }
     }
 }
 
@@ -154,7 +172,15 @@ impl Deck for Au05Deck {
     fn set_key_image(&mut self, _key: usize, _img: &RgbImage) -> Result<()> {
         Ok(())
     }
+    fn battery(&self) -> Option<Battery> {
+        self.battery
+    }
     fn read_keys(&mut self, timeout_ms: i32) -> Result<Option<Vec<bool>>> {
+        // ponytail: polled every 30 s; the keypad sends no battery report on its own.
+        if self.last_battery_ask.is_none_or(|t| t.elapsed() > Duration::from_secs(30)) {
+            self.last_battery_ask = Some(Instant::now());
+            self.dev.write(&battery_query())?;
+        }
         // Without a heartbeat the keypad ignores hooks mode and types its stored shortcuts.
         if self.last_beat.elapsed() > Duration::from_secs(1) {
             self.last_beat = Instant::now();
@@ -166,7 +192,12 @@ impl Deck for Au05Deck {
         }
         let mut buf = [0u8; 64];
         let n = self.dev.read_timeout(&mut buf, timeout_ms)?;
-        let Some((k, down)) = decode(&buf[..n]).and_then(|m| parse_event(&m)) else { return Ok(None) };
+        let Some(m) = decode(&buf[..n]) else { return Ok(None) };
+        if let Some(b) = parse_battery(&m) {
+            self.battery = Some(b);
+            return Ok(None);
+        }
+        let Some((k, down)) = parse_event(&m) else { return Ok(None) };
         if matches!(k, 3 | 5) {
             self.state[k] = true;
             self.release_pending = Some(k);
@@ -200,6 +231,19 @@ mod tests {
         let m = decode(&hooks_mode(true)).unwrap();
         assert_eq!(&m[..5], &[0x01, 0x0b, 0x89, 0x04, 0x01]);
         assert_eq!(report("55")[0], REPORT_ID);
+    }
+    #[test]
+    fn battery() {
+        // Captured on hardware: 4148 mV, 100 %, not charging.
+        assert_eq!(&decode(&battery_query()).unwrap()[..4], &[0x01, 0x01, 0x02, 0x01]);
+        let mut m = [0x81, 0x01, 0x02, 0x11, 0x34, 0x10, 0x64, 0x00, 0xf6, 0x01, 0x00, 0x00];
+        assert_eq!(parse_battery(&m), Some(Battery { percent: 100, charging: false }));
+        m[6] = 80;
+        m[10] = 1;
+        assert_eq!(parse_battery(&m), Some(Battery { percent: 80, charging: true }));
+        m[6] = 0xff; // not a percentage
+        assert_eq!(parse_battery(&m), None);
+        assert_eq!(parse_battery(&[0x06, 0x01, 0x23, 0x00, 0x01, 0, 0, 0, 0, 0, 0, 0]), None);
     }
     #[test]
     fn events() {

@@ -120,6 +120,7 @@ pub fn run(host: Arc<Host>) {
                     }
                 }
             }
+            host.set_battery(&o.dev, o.deck.battery());
             if host.logo_state(&o.dev) == Some(LogoWrite::Pending) {
                 write_logo(&host, o);
             }
@@ -130,6 +131,7 @@ pub fn run(host: Arc<Host>) {
         for id in dead {
             if let Some(o) = open.remove(&id) {
                 host.release_all(&o.dev);
+                host.set_battery(&o.dev, None);
             }
             eprintln!("device disconnected");
             last_scan = Instant::now() - Duration::from_secs(60);

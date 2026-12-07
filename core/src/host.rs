@@ -143,6 +143,7 @@ pub struct Host {
     /// Port of the Stream Deck SDK WebSocket (plugins and property inspectors), once started.
     pub plugin_port: OnceLock<u16>,
     logo: Mutex<HashMap<String, LogoWrite>>,
+    battery: Mutex<HashMap<String, crate::device::Battery>>,
 }
 
 impl Host {
@@ -162,6 +163,7 @@ impl Host {
             held: Mutex::new(HashMap::new()),
             plugin_port: OnceLock::new(),
             logo: Mutex::new(HashMap::new()),
+            battery: Mutex::new(HashMap::new()),
         }
     }
 
@@ -368,6 +370,24 @@ impl Host {
     pub fn request_logo(&self, dev: &str) {
         self.logo.lock().unwrap().insert(dev.to_string(), LogoWrite::Pending);
         self.notify();
+    }
+
+    /// Battery of a connected wireless deck.
+    pub fn battery(&self, dev: &str) -> Option<crate::device::Battery> {
+        self.battery.lock().unwrap().get(dev).copied()
+    }
+
+    /// Only redraws when the battery changed (it is polled every pass).
+    pub fn set_battery(&self, dev: &str, b: Option<crate::device::Battery>) {
+        let mut m = self.battery.lock().unwrap();
+        let changed = match b {
+            Some(b) => m.insert(dev.to_string(), b) != Some(b),
+            None => m.remove(dev).is_some(),
+        };
+        drop(m);
+        if changed {
+            self.notify();
+        }
     }
 
     pub fn logo_state(&self, dev: &str) -> Option<LogoWrite> {
