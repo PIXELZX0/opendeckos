@@ -114,13 +114,21 @@ pub struct Profile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background: Option<String>,
     /// One-screen decks: nudge where key tiles are cut from the wallpaper so they line up with the
-    /// boot logo between the keys, in screen px: [move right, move down, wider columns, taller rows].
-    #[serde(default, skip_serializing_if = "is_zero4")]
-    pub lcd_fit: [i32; 4],
+    /// boot logo between the keys, in screen px: [move right, move down, wider columns, taller rows,
+    /// bigger key picture]. Older profiles saved only the first four.
+    #[serde(default, skip_serializing_if = "is_zero_fit", deserialize_with = "fit_any_len")]
+    pub lcd_fit: [i32; 5],
 }
 
-fn is_zero4(v: &[i32; 4]) -> bool {
-    *v == [0; 4]
+fn is_zero_fit(v: &[i32; 5]) -> bool {
+    *v == [0; 5]
+}
+
+fn fit_any_len<'de, D: serde::Deserializer<'de>>(d: D) -> Result<[i32; 5], D::Error> {
+    let v: Vec<i32> = serde::Deserialize::deserialize(d)?;
+    let mut f = [0; 5];
+    f.iter_mut().zip(v).for_each(|(a, b)| *a = b);
+    Ok(f)
 }
 
 /// A hardware deck's profiles (`devices/<model>.json`); `active` is the one shown.
@@ -174,7 +182,7 @@ impl Default for Profile {
             strip: 0,
             apps: vec![],
             background: None,
-            lcd_fit: [0; 4],
+            lcd_fit: [0; 5],
             pages: vec![
                 Page {
                     name: "Home".into(),
@@ -274,6 +282,9 @@ mod tests {
         let p = Profile::default();
         let s = serde_json::to_string(&p).unwrap();
         assert_eq!(serde_json::from_str::<Profile>(&s).unwrap(), p);
+        // Profiles saved before the key-size knob carry four numbers.
+        let old = s.replacen('{', r#"{"lcd_fit":[1,2,3,4],"#, 1);
+        assert_eq!(serde_json::from_str::<Profile>(&old).unwrap().lcd_fit, [1, 2, 3, 4, 0]);
     }
     #[test]
     fn validation() {

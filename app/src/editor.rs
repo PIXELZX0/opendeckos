@@ -1205,7 +1205,7 @@ impl Editor {
     /// Nudge where key tiles are cut (`Profile::lcd_fit`). Saved at once, alone, so the deck shows
     /// the result live while other edits stay unsaved.
     fn nudge_fit(&mut self, i: usize, d: i32, cx: &mut Context<Self>) {
-        let v = if d == 0 { [0; 4] } else { let mut v = self.draft.lcd_fit; v[i] += d; v };
+        let v = if d == 0 { [0; 5] } else { let mut v = self.draft.lcd_fit; v[i] += d; v };
         let mut base = self.base.clone();
         base.lcd_fit = v;
         match self.host.set_profile_at(&self.dev, self.prof, base.clone()) {
@@ -1952,8 +1952,8 @@ impl Editor {
                         )
                         .child(caption("Writing to the deck is experimental: it changes the deck's stored boot logo. The StreamDock app is the safe way."))
                         .child(section("Line up keys with the picture between them"))
-                        .child(caption("Once the boot logo shows this picture, nudge until the keys continue it without a seam. Changes show on the deck at once; the boot logo is not written again."))
-                        .children([(0, "Left / right", "←", "→"), (1, "Up / down", "↑", "↓"), (2, "Columns", "closer", "wider"), (3, "Rows", "closer", "wider")].map(|(i, name, less, more)| {
+                        .child(caption("Once the boot logo shows this picture, nudge until the keys continue it without a seam. If the picture in the keys looks larger or smaller than between them, fix its size first. Changes show on the deck at once; the boot logo is not written again."))
+                        .children([(0, "Left / right", "←", "→"), (1, "Up / down", "↑", "↓"), (2, "Columns", "closer", "wider"), (3, "Rows", "closer", "wider"), (4, "Picture in keys", "bigger", "smaller")].map(|(i, name, less, more)| {
                             let v = self.draft.lcd_fit[i];
                             div()
                                 .flex()
@@ -1966,7 +1966,7 @@ impl Editor {
                                 .child(div().w(px(40.)).flex().justify_center().child(format!("{v:+}")))
                                 .child(button(("fit+", i * 2 + 1), more, false).on_click(cx.listener(move |this, _, _, cx| this.nudge_fit(i, 1, cx))))
                         }))
-                        .when(self.draft.lcd_fit != [0; 4], |c| {
+                        .when(self.draft.lcd_fit != [0; 5], |c| {
                             c.child(div().flex().child(button("fit-reset", "Reset", false).on_click(cx.listener(|this, _, _, cx| this.nudge_fit(0, 0, cx)))))
                         })
                         .when_some(st, |c, (t, color)| c.child(div().text_sm().text_color(rgb(color)).child(t)))

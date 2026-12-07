@@ -230,7 +230,7 @@ impl Host {
                         pages: vec![Page { name: "Home".into(), ..Default::default() }],
                         apps: vec![],
                         background: None,
-                        lcd_fit: [0; 4],
+                        lcd_fit: [0; 5],
                     }
                 };
                 let d = Deck::new(vec![p], 0);
@@ -810,9 +810,15 @@ mod tests {
         assert_eq!(h.wallpaper_canvas("D", 10).unwrap().width(), 100);
         // Spread columns 50 px less: key 1 now cut from the red half.
         let mut p = h.profile("D");
-        p.lcd_fit = [0, 0, -50, 0];
+        p.lcd_fit = [0, 0, -50, 0, 0];
         h.set_profile("D", p).unwrap();
         assert_eq!(h.render_key("D", 0, 1, 10).get_pixel(5, 5).0, [255, 0, 0]);
+        // Key picture 40 px: key 1 is cut from x 45..85, across the red/blue edge, and scaled down.
+        let mut p = h.profile("D");
+        p.lcd_fit = [0, 0, 0, 0, 30];
+        h.set_profile("D", p).unwrap();
+        let k = h.render_key("D", 0, 1, 10);
+        assert_eq!((k.get_pixel(0, 5).0, k.get_pixel(9, 5).0), ([255, 0, 0], [0, 0, 255]), "key 1 now spans the red/blue edge");
         let _ = std::fs::remove_dir_all(dir);
     }
     #[test]
