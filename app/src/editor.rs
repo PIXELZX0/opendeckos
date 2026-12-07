@@ -253,6 +253,9 @@ pub struct Editor {
     /// Key copied with the right-click menu.
     clip: Option<KeyCfg>,
     rec_focus: FocusHandle,
+    /// Newer release found on GitHub; `updating` while it downloads.
+    update: Option<crate::update::Release>,
+    updating: bool,
     /// Built-in action glyphs for the action list and inspector.
     glyphs: HashMap<String, Option<Arc<Image>>>,
     // autosave bookkeeping
@@ -328,6 +331,8 @@ impl Editor {
             menu: None,
             clip: None,
             rec_focus: cx.focus_handle(),
+            update: None,
+            updating: false,
         };
         ed.sync_inputs(cx);
 
@@ -338,7 +343,37 @@ impl Editor {
             }
         })
         .detach();
+        cx.spawn(async move |this: WeakEntity<Editor>, cx: &mut AsyncApp| {
+            let rel = cx.background_executor().spawn(async { crate::update::check() }).await;
+            let _ = this.update(cx, |ed, cx| {
+                ed.update = rel;
+                cx.notify();
+            });
+        })
+        .detach();
         ed
+    }
+
+    fn install_update(&mut self, cx: &mut Context<Self>) {
+        let Some(rel) = self.update.clone() else { return };
+        if self.updating {
+            return;
+        }
+        self.updating = true;
+        self.status = Some((format!("Downloading OpenDeck OS {}…", rel.version), false));
+        cx.notify();
+        cx.spawn(async move |this: WeakEntity<Editor>, cx: &mut AsyncApp| {
+            let res = cx.background_executor().spawn(async move { crate::update::install(&rel) }).await;
+            let _ = this.update(cx, |ed, cx| match res {
+                Ok(()) => cx.quit(),
+                Err(e) => {
+                    ed.updating = false;
+                    ed.status = Some((format!("Update failed: {e}"), true));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     /// Periodic: autosave quiet edits, follow changes made elsewhere (device, plugins, web editor).
@@ -991,6 +1026,9 @@ impl Editor {
             .child(tabs)
             .child(div().flex_1())
             .child(saving)
+            .children(self.update.as_ref().filter(|_| !self.updating).map(|r| {
+                button("update", format!("Update to {}", r.version), true).on_click(cx.listener(|this, _, _, cx| this.install_update(cx)))
+            }))
             .child(div().w(px(260.)).child(self.search.clone()))
     }
 

@@ -3,6 +3,7 @@
 //! and serves the web/SwiftUI remote used by iPhone/iPad (GPUI has no iOS target).
 mod editor;
 mod text_input;
+mod update;
 
 use gpui::{prelude::*, *};
 use opendeck_core::{hardware, plugins, server, Host, Profile};

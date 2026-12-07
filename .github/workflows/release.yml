@@ -52,6 +52,8 @@ jobs:
         run: |
           export VERSION="${VERSION#v}"
           [ -n "$VERSION" ] || unset VERSION
+          # Baked into the binary so the self-updater knows which release it is.
+          export OPENDECK_VERSION="$VERSION"
           sh scripts/bundle-macos.sh
       - uses: actions/upload-artifact@v4
         with:
@@ -70,6 +72,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Build
+        env:
+          OPENDECK_VERSION: ${{ github.event.release.tag_name }}
         run: cargo build --release -p opendeckos -p opendeck-core --bins
       - name: Package
         shell: pwsh
