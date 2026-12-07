@@ -38,6 +38,8 @@ pub struct Lcd {
     pub dy: u32,
     /// Key picture edge on the screen.
     pub key: u32,
+    /// Picture edge of the side keys (the column after the grid).
+    pub side: u32,
 }
 
 impl Lcd {
@@ -46,15 +48,16 @@ impl Lcd {
     pub fn fitted(mut self, f: [i32; 5]) -> Self {
         let add = |v: u32, d: i32| (v as i32 + d).max(0) as u32;
         (self.x0, self.y0, self.dx, self.dy) = (add(self.x0, f[0]), add(self.y0, f[1]), add(self.dx, f[2]), add(self.dy, f[3]));
-        self.key = add(self.key, f[4]).clamp(8, self.w.min(self.h));
+        let max = self.w.min(self.h);
+        (self.key, self.side) = (add(self.key, f[4]).clamp(8, max), add(self.side, f[4]).clamp(8, max));
         self
     }
-    /// Top-left corner of key `i` on the screen (grid keys, then side keys in the next column).
-    pub fn key_origin(&self, i: usize, cols: usize, rows: usize) -> (u32, u32) {
-        let (c, r) = if i < cols * rows { (i % cols, i / cols) } else { (cols, i - cols * rows) };
+    /// Top-left corner and edge of key `i`'s picture on the screen (grid keys, then side keys
+    /// in the next column).
+    pub fn key_rect(&self, i: usize, cols: usize, rows: usize) -> (u32, u32, u32) {
+        let (c, r, e) = if i < cols * rows { (i % cols, i / cols, self.key) } else { (cols, i - cols * rows, self.side) };
         let (cx, cy) = (self.x0 + c as u32 * self.dx, self.y0 + r as u32 * self.dy);
-        let half = self.key / 2;
-        (cx.saturating_sub(half).min(self.w - self.key), cy.saturating_sub(half).min(self.h - self.key))
+        (cx.saturating_sub(e / 2).min(self.w - e), cy.saturating_sub(e / 2).min(self.h - e), e)
     }
 
     /// Dev override for calibrating on hardware: OPENDECK_LCD=x0,y0,dx,dy.

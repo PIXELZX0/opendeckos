@@ -723,9 +723,9 @@ impl Host {
             let (c, r) = ((index % p.cols) as u32, (index / p.cols) as u32);
             return Some(full.crop_imm(c * size, r * size, size, size).to_rgb8());
         };
-        let (x, y) = l.key_origin(index, p.cols, p.rows);
-        let tile = full.crop_imm(x, y, l.key, l.key).to_rgb8();
-        Some(if size == l.key { tile } else { image::imageops::resize(&tile, size, size, image::imageops::FilterType::Triangle) })
+        let (x, y, e) = l.key_rect(index, p.cols, p.rows);
+        let tile = full.crop_imm(x, y, e, e).to_rgb8();
+        Some(if size == e { tile } else { image::imageops::resize(&tile, size, size, image::imageops::FilterType::Triangle) })
     }
 
     /// Built-in action glyph (cached).
@@ -798,7 +798,7 @@ mod tests {
         // 100x50 screen, left 60 px red, rest blue. Key 0 at x 0..10, key 1 at x 60..70.
         image::RgbImage::from_fn(100, 50, |x, _| image::Rgb(if x < 60 { [255, 0, 0] } else { [0, 0, 255] })).save(&file).unwrap();
         let h = Host::new(Profile::default(), "t".into()).with_path(dir.join("p.json"));
-        let lcd = crate::device::Lcd { w: 100, h: 50, x0: 5, y0: 5, dx: 60, dy: 20, key: 10 };
+        let lcd = crate::device::Lcd { w: 100, h: 50, x0: 5, y0: 5, dx: 60, dy: 20, key: 10, side: 10 };
         h.add_device("D", Layout { cols: 2, rows: 1, strip: 1, dials: 0, lcd: Some(lcd) });
         let mut p = h.profile("D");
         p.background = Some(file.to_string_lossy().into_owned());

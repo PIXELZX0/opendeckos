@@ -81,9 +81,9 @@ const fn hsv(vid: u16, pid: u16, vendor: &'static str, name: &'static str) -> Mo
     Model { vid, pid, vendor, name, cols: 5, rows: 3, extras: 3, image: 85, extra_image: 0, rotation: 270, proto: 1, slots: HSV, codes: &[], dials: &[], lcd: None }
 }
 /// HSV293S screen: 854x480 upright (StreamDock SDK "293S V2": boot logo 854x480, 270°, raw BGR888).
-/// ponytail: key centres assume 6 even columns (5 + side strip) and 3 even rows; not measured.
-/// Calibrate with OPENDECK_LCD=x0,y0,dx,dy, or per profile in the editor (Profile::lcd_fit).
-const HSV293S_LCD: Lcd = Lcd { w: 854, h: 480, x0: 71, y0: 80, dx: 142, dy: 160, key: 85 };
+/// Key centres lined up on a real HSV293S with a calibration picture (6 columns counting the side
+/// strip, 3 rows); other units may differ by a few px: OPENDECK_LCD=x0,y0,dx,dy or Profile::lcd_fit.
+const HSV293S_LCD: Lcd = Lcd { w: 854, h: 480, x0: 73, y0: 91, dx: 148, dy: 149, key: 85, side: 80 };
 const fn hsv_rev2(vid: u16, pid: u16, name: &'static str) -> Model {
     Model { image: 95, extra_image: 82, proto: 3, ..hsv(vid, pid, "Ajazz", name) }
 }
@@ -360,9 +360,10 @@ mod tests {
         let at = (853 * 480) * 3;
         assert_eq!(&b[at..at + 3], &[3, 2, 1]);
         // Keys sit inside the screen: top-left grid key and last side key.
-        assert_eq!(lcd.key_origin(0, 5, 3), (71 - 42, 80 - 42));
-        let (x, y) = lcd.key_origin(17, 5, 3);
-        assert!(x + lcd.key <= lcd.w && y + lcd.key <= lcd.h);
+        assert_eq!(lcd.key_rect(0, 5, 3), (73 - 42, 91 - 42, 85));
+        let (x, y, e) = lcd.key_rect(17, 5, 3);
+        assert_eq!(e, 80, "side keys are cut at their own size");
+        assert!(x + e <= lcd.w && y + e <= lcd.h);
     }
     #[test]
     fn hsv293s_mapping_matches_photo() {
