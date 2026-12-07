@@ -2,9 +2,9 @@
 //! Closing the window hides the app (and its Dock icon); the menu bar item brings it back or quits.
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject};
-use objc2::{define_class, msg_send, sel, AllocAnyThread, MainThreadMarker, MainThreadOnly};
+use objc2::{define_class, msg_send, sel, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSImage, NSMenu, NSMenuItem, NSStatusBar, NSVariableStatusItemLength};
-use objc2_foundation::{NSData, NSSize, NSString};
+use objc2_foundation::NSString;
 
 define_class!(
     #[unsafe(super(NSObject))]
@@ -40,9 +40,9 @@ pub fn install() {
     let Some(mtm) = MainThreadMarker::new() else { return };
     let item = NSStatusBar::systemStatusBar().statusItemWithLength(NSVariableStatusItemLength);
     if let Some(button) = item.button(mtm) {
-        let data = NSData::with_bytes(include_bytes!("../assets/icon.png"));
-        if let Some(img) = NSImage::initWithData(NSImage::alloc(), &data) {
-            img.setSize(NSSize::new(18., 18.));
+        // SF Symbol: a template image, so macOS draws it as plain lines in the menu bar's colour.
+        let name = NSString::from_str("square.grid.3x2");
+        if let Some(img) = NSImage::imageWithSystemSymbolName_accessibilityDescription(&name, Some(&NSString::from_str("OpenDeck OS"))) {
             button.setImage(Some(&img));
         } else {
             button.setTitle(&NSString::from_str("OD"));
