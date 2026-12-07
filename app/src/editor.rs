@@ -375,6 +375,8 @@ pub struct Editor {
     /// Newer release found on GitHub; `updating` while it downloads.
     update: Option<crate::update::Release>,
     updating: bool,
+    /// A manual update check is running.
+    checking: bool,
     /// Built-in action glyphs for the action list and inspector.
     glyphs: HashMap<String, Option<Arc<Image>>>,
     // autosave bookkeeping
@@ -468,6 +470,7 @@ impl Editor {
             nav: Nav::Keys,
             update: None,
             updating: false,
+            checking: false,
         };
         ed.sync_inputs(cx);
         if !ed.missing.is_empty() {
@@ -481,15 +484,43 @@ impl Editor {
             }
         })
         .detach();
+        // Look for a new release now and every 6 hours; a failed check keeps an update already found.
+        cx.spawn(async move |this: WeakEntity<Editor>, cx: &mut AsyncApp| loop {
+            let rel = cx.background_executor().spawn(async { crate::update::check() }).await;
+            let alive = this.update(cx, |ed, cx| {
+                if rel.is_some() && !ed.updating {
+                    ed.update = rel;
+                    cx.notify();
+                }
+            });
+            if alive.is_err() {
+                break;
+            }
+            cx.background_executor().timer(Duration::from_secs(6 * 60 * 60)).await;
+        })
+        .detach();
+        ed
+    }
+
+    /// "Check for updates": same check as the 6-hourly one, but says when there is nothing new.
+    fn check_update(&mut self, cx: &mut Context<Self>) {
+        if self.checking || self.updating {
+            return;
+        }
+        self.checking = true;
+        cx.notify();
         cx.spawn(async move |this: WeakEntity<Editor>, cx: &mut AsyncApp| {
             let rel = cx.background_executor().spawn(async { crate::update::check() }).await;
             let _ = this.update(cx, |ed, cx| {
-                ed.update = rel;
+                ed.checking = false;
+                if rel.is_none() {
+                    ed.status = Some((format!("OpenDeck OS {} is the latest version", crate::update::current()), false));
+                }
+                ed.update = rel.or(ed.update.take());
                 cx.notify();
             });
         })
         .detach();
-        ed
     }
 
     fn install_update(&mut self, cx: &mut Context<Self>) {
@@ -1531,7 +1562,11 @@ impl Editor {
                             cx.notify();
                         }))
                     }))
-                    .children(self.update_button(cx)),
+                    .children(self.update_button(cx))
+                    .children(self.update.is_none().then(|| {
+                        button("check-update", if self.checking { "Checking…" } else { "Check for updates" }, false)
+                            .on_click(cx.listener(|this, _, _, cx| this.check_update(cx)))
+                    })),
             )
             .child(
                 div().id("decks").flex_1().min_h_0().overflow_y_scroll().flex().flex_col().items_center().p_8().child(
