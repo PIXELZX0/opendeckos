@@ -1,17 +1,59 @@
 //! Keyboard shortcut parsing (portable, tested) and sending (macOS/Windows via enigo).
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Modifier {
     Ctrl,
-    Shift,
     Alt,
+    Shift,
     /// Command on macOS, Windows key on Windows.
     Meta,
+}
+
+/// Which physical key of a modifier pair: "alt" is Either, "lalt"/"ralt" Left/Right.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Side {
+    Either,
+    Left,
+    Right,
+}
+
+/// A modifier as written in a shortcut: "ctrl", "ralt", "lshift", "rcmd"...
+pub type Mod = (Modifier, Side);
+
+fn parse_mod(t: &str) -> Option<Mod> {
+    let base = |b: &str| match b {
+        "ctrl" | "control" => Some(Modifier::Ctrl),
+        "shift" => Some(Modifier::Shift),
+        "alt" | "option" | "opt" => Some(Modifier::Alt),
+        "cmd" | "command" | "meta" | "win" | "super" => Some(Modifier::Meta),
+        _ => None,
+    };
+    [("", Side::Either), ("left", Side::Left), ("l", Side::Left), ("right", Side::Right), ("r", Side::Right)]
+        .into_iter()
+        .find_map(|(p, side)| base(t.strip_prefix(p)?).map(|m| (m, side)))
+}
+
+/// Shortcut text of a modifier, e.g. (Alt, Right) -> "ralt".
+pub fn mod_name((m, side): Mod) -> String {
+    let side = match side {
+        Side::Either => "",
+        Side::Left => "l",
+        Side::Right => "r",
+    };
+    let m = match m {
+        Modifier::Ctrl => "ctrl",
+        Modifier::Alt => "alt",
+        Modifier::Shift => "shift",
+        Modifier::Meta => "cmd",
+    };
+    format!("{side}{m}")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Named {
     Char(char),
+    /// A modifier pressed on its own, e.g. "ralt" (Korean keyboards: Han/Eng).
+    Mod(Mod),
     F(u8),
     Enter,
     Escape,
@@ -37,7 +79,7 @@ pub enum Named {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HotKey {
-    pub mods: Vec<Modifier>,
+    pub mods: Vec<Mod>,
     pub key: Named,
 }
 
@@ -49,14 +91,7 @@ pub fn parse(s: &str) -> Result<HotKey, String> {
         if t.is_empty() {
             return Err(format!("empty key in '{s}'"));
         }
-        let m = match t.as_str() {
-            "ctrl" | "control" => Some(Modifier::Ctrl),
-            "shift" => Some(Modifier::Shift),
-            "alt" | "option" | "opt" => Some(Modifier::Alt),
-            "cmd" | "command" | "meta" | "win" | "super" => Some(Modifier::Meta),
-            _ => None,
-        };
-        if let Some(m) = m {
+        if let Some(m) = parse_mod(&t) {
             if !mods.contains(&m) {
                 mods.push(m);
             }
@@ -97,17 +132,19 @@ pub fn parse(s: &str) -> Result<HotKey, String> {
             return Err(format!("more than one non-modifier key in '{s}'"));
         }
     }
-    Ok(HotKey { mods, key: key.ok_or_else(|| format!("no key in '{s}'"))? })
+    // Only modifiers: the last one is the key, e.g. "ralt" or "ctrl+lshift".
+    let key = match key {
+        Some(k) => k,
+        None => Named::Mod(mods.pop().ok_or_else(|| format!("no key in '{s}'"))?),
+    };
+    Ok(HotKey { mods, key })
 }
 
-/// Shortcut text for a recorded key press, e.g. (ctrl, alt, shift, meta, "4") -> "cmd+shift+4".
-/// `key` is the unshifted key name as UI toolkits report it ("a", "f5", "enter", "pageup", "-").
-/// Fails for keys a hotkey cannot send, or a bare modifier.
-pub fn record(ctrl: bool, alt: bool, shift: bool, meta: bool, key: &str) -> Result<String, String> {
+/// Shortcut text for a recorded key press, e.g. ([(Meta, Either), (Shift, Left)], "4") -> "lshift+cmd+4".
+/// `key` is the unshifted key name as UI toolkits report it ("a", "f5", "enter", "pageup", "-"),
+/// or empty when modifiers alone were pressed and released ("ralt").
+pub fn record(mods: &[Mod], key: &str) -> Result<String, String> {
     let key = key.trim().to_ascii_lowercase();
-    if key.is_empty() || matches!(key.as_str(), "control" | "ctrl" | "alt" | "option" | "shift" | "cmd" | "command" | "meta" | "platform" | "fn" | "function") {
-        return Err("press a key together with the modifiers".into());
-    }
     let key = match key.as_str() {
         "arrowup" => "up",
         "arrowdown" => "down",
@@ -117,13 +154,16 @@ pub fn record(ctrl: bool, alt: bool, shift: bool, meta: bool, key: &str) -> Resu
         "+" => return Err("'+' cannot be used in a shortcut".into()),
         k => k,
     };
-    let mut parts = vec![];
-    for (on, name) in [(ctrl, "ctrl"), (alt, "alt"), (shift, "shift"), (meta, "cmd")] {
-        if on {
-            parts.push(name);
-        }
+    let mut mods = mods.to_vec();
+    mods.sort();
+    mods.dedup();
+    let mut parts: Vec<String> = mods.into_iter().map(mod_name).collect();
+    if !key.is_empty() {
+        parts.push(key.into());
     }
-    parts.push(key);
+    if parts.is_empty() {
+        return Err("press a key".into());
+    }
     let text = parts.join("+");
     parse(&text)?;
     Ok(text)
@@ -139,14 +179,9 @@ pub fn send(hk: &HotKey) -> anyhow::Result<()> {
         ),
         other => anyhow::anyhow!("{other}"),
     })?;
-    let mod_key = |m: &Modifier| match m {
-        Modifier::Ctrl => Key::Control,
-        Modifier::Shift => Key::Shift,
-        Modifier::Alt => Key::Alt,
-        Modifier::Meta => Key::Meta,
-    };
     let key = match &hk.key {
         Named::Char(c) => char_key(*c),
+        Named::Mod(m) => mod_key(m),
         Named::F(n) => [
             Key::F1, Key::F2, Key::F3, Key::F4, Key::F5, Key::F6, Key::F7, Key::F8, Key::F9, Key::F10,
             Key::F11, Key::F12, Key::F13, Key::F14, Key::F15, Key::F16, Key::F17, Key::F18, Key::F19, Key::F20,
@@ -181,6 +216,41 @@ pub fn send(hk: &HotKey) -> anyhow::Result<()> {
     }
     res?;
     Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn mod_key(&(m, side): &Mod) -> enigo::Key {
+    use enigo::Key;
+    let right = side == Side::Right;
+    match m {
+        Modifier::Ctrl if right => Key::RControl,
+        Modifier::Ctrl => Key::Control,
+        Modifier::Shift if right => Key::RShift,
+        Modifier::Shift => Key::Shift,
+        Modifier::Alt if right => Key::ROption,
+        Modifier::Alt => Key::Alt,
+        Modifier::Meta if right => Key::RCommand,
+        Modifier::Meta => Key::Meta,
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn mod_key(&(m, side): &Mod) -> enigo::Key {
+    use enigo::Key;
+    match (m, side) {
+        (Modifier::Ctrl, Side::Either) => Key::Control,
+        (Modifier::Ctrl, Side::Left) => Key::LControl,
+        (Modifier::Ctrl, Side::Right) => Key::RControl,
+        (Modifier::Shift, Side::Either) => Key::Shift,
+        (Modifier::Shift, Side::Left) => Key::LShift,
+        (Modifier::Shift, Side::Right) => Key::RShift,
+        (Modifier::Alt, Side::Either) => Key::Alt,
+        (Modifier::Alt, Side::Left) => Key::LMenu,
+        (Modifier::Alt, Side::Right) => Key::RMenu,
+        (Modifier::Meta, Side::Either) => Key::Meta,
+        (Modifier::Meta, Side::Left) => Key::LWin,
+        (Modifier::Meta, Side::Right) => Key::RWin,
+    }
 }
 
 /// macOS: letters, digits and punctuation go by their US-layout key position, so shortcuts
@@ -221,25 +291,39 @@ mod tests {
     #[test]
     fn parses() {
         let h = parse("Cmd+Shift+4").unwrap();
-        assert_eq!(h.mods, vec![Modifier::Meta, Modifier::Shift]);
+        assert_eq!(h.mods, vec![(Modifier::Meta, Side::Either), (Modifier::Shift, Side::Either)]);
         assert_eq!(h.key, Named::Char('4'));
         assert_eq!(parse("ctrl+F5").unwrap().key, Named::F(5));
         assert_eq!(parse("alt+pagedown").unwrap().key, Named::PageDown);
         assert_eq!(parse("f20").unwrap().key, Named::F(20));
         assert_eq!(parse("volumeup").unwrap().key, Named::VolumeUp);
+        assert_eq!(parse("left").unwrap().key, Named::Left);
+        assert_eq!(parse("return").unwrap().key, Named::Enter);
+        assert_eq!(parse("ralt").unwrap().key, Named::Mod((Modifier::Alt, Side::Right)));
+        assert_eq!(parse("RightAlt").unwrap().key, Named::Mod((Modifier::Alt, Side::Right)));
+        assert_eq!(parse("ctrl").unwrap().key, Named::Mod((Modifier::Ctrl, Side::Either)));
+        let h = parse("lctrl+ralt+a").unwrap();
+        assert_eq!(h.mods, vec![(Modifier::Ctrl, Side::Left), (Modifier::Alt, Side::Right)]);
+        assert_eq!(h.key, Named::Char('a'));
     }
     #[test]
     fn records() {
-        assert_eq!(record(false, false, true, true, "4").unwrap(), "shift+cmd+4");
-        assert_eq!(record(true, true, false, false, "Delete").unwrap(), "ctrl+alt+delete");
-        assert_eq!(record(false, false, false, false, "f13").unwrap(), "f13");
-        assert_eq!(record(false, false, false, false, "ArrowLeft").unwrap(), "left");
-        assert!(record(false, false, true, false, "shift").is_err());
-        assert!(record(false, false, false, false, "capslock").is_err());
+        use Modifier::*;
+        use Side::*;
+        assert_eq!(record(&[(Shift, Either), (Meta, Either)], "4").unwrap(), "shift+cmd+4");
+        assert_eq!(record(&[(Ctrl, Either), (Alt, Either)], "Delete").unwrap(), "ctrl+alt+delete");
+        assert_eq!(record(&[(Alt, Left)], "a").unwrap(), "lalt+a");
+        assert_eq!(record(&[(Alt, Right)], "").unwrap(), "ralt");
+        assert_eq!(record(&[(Alt, Right), (Ctrl, Left)], "").unwrap(), "lctrl+ralt");
+        assert_eq!(record(&[], "escape").unwrap(), "escape");
+        assert_eq!(record(&[], "f13").unwrap(), "f13");
+        assert_eq!(record(&[], "ArrowLeft").unwrap(), "left");
+        assert!(record(&[], "").is_err());
+        assert!(record(&[], "capslock").is_err());
     }
     #[test]
     fn rejects() {
-        for bad in ["", "ctrl+", "ctrl", "a+b", "f21", "ctrl+foo"] {
+        for bad in ["", "ctrl+", "a+b", "f21", "ctrl+foo", "lfoo"] {
             assert!(parse(bad).is_err(), "{bad}");
         }
     }

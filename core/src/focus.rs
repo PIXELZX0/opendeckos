@@ -27,6 +27,30 @@ pub fn watch(host: Arc<Host>) {
     }
 }
 
+/// Names of the running apps that have a Dock icon (macOS) or a window (Windows), for picking
+/// apps to bind; the same names `frontmost` reports.
+pub fn running() -> Vec<String> {
+    let mut v = imp::running();
+    v.sort_by_key(|n| n.to_lowercase());
+    v.dedup();
+    v
+}
+
+/// App names of `lsappinfo list` entries of type Foreground (apps with a Dock icon).
+pub fn parse_list(s: &str) -> Vec<String> {
+    let mut out = vec![];
+    let mut name = None;
+    for line in s.lines() {
+        let t = line.trim_start();
+        if t.split_once(") \"").is_some_and(|(n, _)| n.chars().all(|c| c.is_ascii_digit()) && !n.is_empty()) {
+            name = quoted(t).into_iter().next();
+        } else if t.contains("type=\"Foreground\"") {
+            out.extend(name.take());
+        }
+    }
+    out
+}
+
 /// Quoted strings in `lsappinfo` output: `"Safari" ASN:... bundleID="com.apple.Safari"`.
 pub fn quoted(s: &str) -> Vec<String> {
     s.split('"').skip(1).step_by(2).map(str::to_string).collect()
@@ -45,19 +69,47 @@ mod imp {
         let out = Command::new("lsappinfo").args(["info", "-only", "name", "-only", "bundleid", &asn]).output().ok()?;
         Some(super::quoted(&String::from_utf8_lossy(&out.stdout)))
     }
+
+    pub fn running() -> Vec<String> {
+        Command::new("lsappinfo").arg("list").output().map(|o| super::parse_list(&String::from_utf8_lossy(&o.stdout))).unwrap_or_default()
+    }
 }
 
 #[cfg(target_os = "windows")]
 mod imp {
-    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::Foundation::{CloseHandle, BOOL, HWND, LPARAM};
     use windows_sys::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION};
-    use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetForegroundWindow, GetWindow, GetWindowTextLengthW, GetWindowThreadProcessId, IsWindowVisible, GW_OWNER,
+    };
     pub fn frontmost() -> Option<Vec<String>> {
-        unsafe {
-            let hwnd = GetForegroundWindow();
-            if hwnd.is_null() {
-                return None;
+        let hwnd = unsafe { GetForegroundWindow() };
+        if hwnd.is_null() {
+            return None;
+        }
+        exe_names(hwnd)
+    }
+
+    /// Executables of the visible, titled top-level windows.
+    pub fn running() -> Vec<String> {
+        unsafe extern "system" fn each(hwnd: HWND, out: LPARAM) -> BOOL {
+            let out = &mut *(out as *mut Vec<String>);
+            if IsWindowVisible(hwnd) != 0 && GetWindowTextLengthW(hwnd) > 0 && GetWindow(hwnd, GW_OWNER).is_null() {
+                if let Some(n) = exe_names(hwnd).and_then(|n| n.into_iter().next()) {
+                    if !out.contains(&n) {
+                        out.push(n);
+                    }
+                }
             }
+            1
+        }
+        let mut out: Vec<String> = vec![];
+        unsafe { EnumWindows(Some(each), &mut out as *mut _ as LPARAM) };
+        out
+    }
+
+    fn exe_names(hwnd: HWND) -> Option<Vec<String>> {
+        unsafe {
             let mut pid = 0u32;
             GetWindowThreadProcessId(hwnd, &mut pid);
             let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
@@ -89,10 +141,19 @@ mod imp {
         let comm = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?;
         Some(vec![comm])
     }
+
+    pub fn running() -> Vec<String> {
+        vec![]
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn parse_lsappinfo_list() {
+        let s = " 3) \"Finder\" ASN:0x0-0x14014: \n    bundleID=\"com.apple.finder\"\n    pid = 696 type=\"Foreground\" flavor=3\n 4) \"loginwindow\" ASN:0x0-0x1:\n    pid = 1 type=\"UIElement\"\n10) \"Visual Studio Code\" ASN:0x0-0x2:\n    pid = 9 type=\"Foreground\"\n";
+        assert_eq!(super::parse_list(s), vec!["Finder", "Visual Studio Code"]);
+    }
     use super::*;
     #[test]
     fn parse_lsappinfo() {

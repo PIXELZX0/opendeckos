@@ -2,6 +2,7 @@
 //! OpenDeck OS desktop app (GPUI): drives attached decks, edits profiles natively,
 //! and serves the web/SwiftUI remote used by iPhone/iPad (GPUI has no iOS target).
 mod editor;
+mod perms;
 mod text_input;
 mod update;
 

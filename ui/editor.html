@@ -84,30 +84,44 @@ function side() {
     $("f_extra").innerHTML = t === "open_url" ? `<label>URL</label><input id="f_v" value="${a.url || ""}">`
       : t === "open_app" ? `<label>앱 이름 또는 경로</label><input id="f_v" value="${a.app || ""}">`
       : t === "switch_profile" ? `<label>프로필 이름</label><input id="f_v" value="${a.profile || ""}">`
-      : t === "hotkey" ? `<label>예: cmd+shift+4, ctrl+c, f5, playpause, volumeup, mute</label><input id="f_v" value="${a.keys || ""}"><button id="rec" type="button">● 녹화</button>`
+      : t === "hotkey" ? `<label>예: cmd+shift+4, ctrl+c, f5, ralt, playpause, volumeup, mute</label><input id="f_v" value="${a.keys || ""}"><button id="rec" type="button">● 녹화</button>`
       : t === "run" ? `<label>명령 (호스트에서 실행)</label><input id="f_v" value="${(a.command || "").replace(/"/g, "&quot;")}">`
       : t === "page" ? `<label>페이지</label><select id="f_v">${profile.pages.map((p, i) => `<option value="${i}" ${a.page === i ? "selected" : ""}>${p.name}</option>`).join("")}</select>` : "";
   };
-  // Hotkey recording: the next key press (with modifiers) becomes the shortcut. Esc cancels.
+  // Hotkey recording: the next key press (with modifiers, left/right told apart) becomes the shortcut,
+  // Esc included. Modifiers pressed and released alone become the shortcut too ("ralt"). Click again to cancel.
   const keyName = e => ({ ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right", " ": "space", Escape: "escape", Enter: "enter",
     Backspace: "backspace", Delete: "delete", Tab: "tab", PageUp: "pageup", PageDown: "pagedown", Home: "home", End: "end" })[e.key]
     || (/^F\d+$/.test(e.key) ? e.key.toLowerCase() : e.code.startsWith("Key") ? e.code.slice(3).toLowerCase() : e.code.startsWith("Digit") ? e.code.slice(5)
     : { Minus: "-", Equal: "=", BracketLeft: "[", BracketRight: "]", Semicolon: ";", Quote: "'", Comma: ",", Period: ".", Slash: "/", Backslash: "\\", Backquote: "`" }[e.code]);
+  const MODS = ["ctrl", "alt", "shift", "cmd"];
+  const modName = code => { const m = /^(Control|Alt|Shift|Meta)(Left|Right)$/.exec(code);
+    return m && (m[2] === "Left" ? "l" : "r") + { Control: "ctrl", Alt: "alt", Shift: "shift", Meta: "cmd" }[m[1]]; };
+  const order = n => MODS.indexOf(n.slice(1)) * 2 + (n[0] === "r");
   const wireRec = () => {
     const b = $("rec"); if (!b) return;
+    let stop = null;
     b.onclick = () => {
-      b.textContent = "● 단축키를 누르세요 (Esc 취소)";
-      const on = e => {
-        if (["Shift", "Control", "Alt", "Meta"].includes(e.key)) return;
+      if (stop) return stop();
+      b.textContent = "● 단축키를 누르세요 (다시 클릭하면 취소)";
+      const held = new Set(), pressed = new Set();
+      const done = text => { stop(); if (text) $("f_v").value = text; };
+      const down = e => {
         e.preventDefault(); e.stopPropagation();
-        window.removeEventListener("keydown", on, true);
-        b.textContent = "● 녹화";
+        const m = modName(e.code);
+        if (m) { held.add(m); pressed.add(m); return; }
         const k = keyName(e);
-        if (e.key === "Escape" && !e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey) return;
         if (!k) return alert("이 키는 단축키로 보낼 수 없습니다");
-        $("f_v").value = [e.ctrlKey && "ctrl", e.altKey && "alt", e.shiftKey && "shift", e.metaKey && "cmd", k].filter(Boolean).join("+");
+        done([...held].sort((x, y) => order(x) - order(y)).concat(k).join("+"));
       };
-      window.addEventListener("keydown", on, true);
+      const up = e => {
+        const m = modName(e.code); if (!m) return;
+        e.preventDefault(); held.delete(m);
+        if (!held.size && pressed.size) done([...pressed].sort((x, y) => order(x) - order(y)).join("+"));
+      };
+      stop = () => { window.removeEventListener("keydown", down, true); window.removeEventListener("keyup", up, true); b.textContent = "● 녹화"; stop = null; };
+      window.addEventListener("keydown", down, true);
+      window.addEventListener("keyup", up, true);
     };
   };
   extra(); wireRec(); $("f_type").onchange = () => { extra(); wireRec(); };

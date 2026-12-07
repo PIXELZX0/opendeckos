@@ -1,6 +1,6 @@
 [package]
 name = "opendeckos"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2021"
 license = "MIT"
 
@@ -21,5 +21,5 @@ tokio = { version = "1", features = ["rt-multi-thread"] }
 gpui = { version = "0.2.2", features = ["runtime_shaders"] }
 # Dock icon when run without the .app bundle (cargo run).
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSImage", "NSResponder"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSEvent", "NSImage", "NSResponder"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSData"] }

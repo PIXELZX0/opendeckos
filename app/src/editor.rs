@@ -1,10 +1,12 @@
 //! Native profile editor laid out like Logi Options+: a home screen with every deck, and a deck
 //! screen with sections on the left, the deck in the middle and the selected key plus the action
 //! library on the right (drag an action onto a key, or click one). Changes are saved automatically.
+use crate::perms::Perm;
 use crate::text_input::TextInput;
 use gpui::{prelude::*, *};
 use opendeck_core::edit::{describe, hex_color, parse_hex_color};
 use opendeck_core::host::context;
+use opendeck_core::hotkey::{Mod, Modifier, Side};
 use opendeck_core::plugins::{Cmd, Launch};
 use opendeck_core::profile::{Action, KeyCfg, Profile};
 use opendeck_core::{render, Host};
@@ -38,6 +40,8 @@ const PALETTE: [u32; 10] = [0x000000, 0x20242f, 0x1e5ac8, 0xc84632, 0x28963c, 0x
 enum Screen {
     Home,
     Device,
+    /// macOS privacy permissions still to grant.
+    Permissions,
 }
 
 /// Sections of the deck screen (left menu).
@@ -332,8 +336,15 @@ pub struct Editor {
     faces: HashMap<usize, (String, Arc<Image>)>,
     /// Recording a shortcut for the selected Hotkey key: the next key press is captured here.
     recording: bool,
+    /// Modifiers pressed so far in this recording press; released with no other key, they are the shortcut.
+    rec_mods: Vec<Mod>,
+    /// Permissions not granted yet, checked about once a second.
+    missing: Vec<Perm>,
+    perms_checked: Instant,
     /// Right-click menu: key position and where it opened.
     menu: Option<(usize, Point<Pixels>)>,
+    /// Profile menu: the profile right-clicked (None: the "+" menu), where it opened, running apps.
+    prof_menu: Option<(Option<usize>, Point<Pixels>, Vec<String>)>,
     /// Key copied with the right-click menu.
     clip: Option<KeyCfg>,
     rec_focus: FocusHandle,
@@ -414,7 +425,11 @@ impl Editor {
             last_try: None,
             _subs: subs,
             recording: false,
+            rec_mods: vec![],
+            missing: Perm::missing(),
+            perms_checked: Instant::now(),
             menu: None,
+            prof_menu: None,
             clip: None,
             rec_focus: cx.focus_handle(),
             screen: Screen::Home,
@@ -423,6 +438,9 @@ impl Editor {
             updating: false,
         };
         ed.sync_inputs(cx);
+        if !ed.missing.is_empty() {
+            ed.screen = Screen::Permissions;
+        }
 
         cx.spawn(async move |this: WeakEntity<Editor>, cx: &mut AsyncApp| loop {
             cx.background_executor().timer(Duration::from_millis(150)).await;
@@ -466,6 +484,17 @@ impl Editor {
 
     /// Periodic: autosave quiet edits, follow changes made elsewhere (device, plugins, web editor).
     fn tick(&mut self, cx: &mut Context<Self>) {
+        if !self.missing.is_empty() && self.perms_checked.elapsed() > Duration::from_secs(1) {
+            self.perms_checked = Instant::now();
+            let missing = Perm::missing();
+            if missing != self.missing {
+                if missing.is_empty() && self.screen == Screen::Permissions {
+                    self.screen = Screen::Home;
+                }
+                self.missing = missing;
+                cx.notify();
+            }
+        }
         if self.draft != self.prev_draft {
             self.prev_draft = self.draft.clone();
             self.last_edit = Instant::now();
@@ -643,14 +672,119 @@ impl Editor {
         self.reload(cx);
     }
 
-    fn add_profile(&mut self, cx: &mut Context<Self>) {
+    /// New profile; with `app`, named after it and shown while it is in front.
+    fn add_profile(&mut self, app: Option<String>, cx: &mut Context<Self>) {
         if self.draft != self.base {
             self.save(cx);
         }
-        let n = self.host.profiles(&self.dev).0.len() + 1;
-        if self.host.add_profile(&self.dev, &format!("Profile {n}")).is_some() {
+        let name = app.clone().unwrap_or_else(|| format!("Profile {}", self.host.profiles(&self.dev).0.len() + 1));
+        if self.host.add_profile(&self.dev, &name).is_some() {
             self.reload(cx);
+            if let Some(app) = app {
+                self.profile_apps.update(cx, |t, cx| t.set_text(&app, cx));
+            }
         }
+    }
+
+    /// Bind the shown profile to `app`, or unbind it if bound.
+    fn toggle_profile_app(&mut self, app: &str, cx: &mut Context<Self>) {
+        let mut apps = self.draft.apps.clone();
+        match apps.iter().position(|a| a.eq_ignore_ascii_case(app)) {
+            Some(i) => {
+                apps.remove(i);
+            }
+            None => apps.push(app.to_string()),
+        }
+        self.profile_apps.update(cx, |t, cx| t.set_text(&apps.join(", "), cx));
+    }
+
+    fn open_prof_menu(&mut self, prof: Option<usize>, pos: Point<Pixels>, cx: &mut Context<Self>) {
+        if let Some(i) = prof {
+            if i != self.prof {
+                self.select_profile(i, cx);
+            }
+        }
+        self.menu = None;
+        self.prof_menu = Some((prof, pos, opendeck_core::focus::running()));
+        cx.notify();
+    }
+
+    /// Right-click menu of a profile tab (apps it switches for, delete) or of "+" (new profile).
+    fn profile_menu(&mut self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let (prof, pos, running) = self.prof_menu.clone()?;
+        let item = |id: ElementId, text: String, on: bool, danger: bool| {
+            div()
+                .id(id)
+                .px_3()
+                .py_1()
+                .rounded_sm()
+                .text_sm()
+                .truncate()
+                .text_color(rgb(if !on { MUTED } else if danger { DANGER } else { FG }))
+                .when(on, |d| d.cursor_pointer().hover(|s| s.bg(rgb(ACCENT)).text_color(rgb(ON_ACCENT))))
+                .child(text)
+        };
+        let label = |t: &str| div().px_3().pt_1().pb(px(2.)).text_xs().text_color(rgb(MUTED)).child(t.to_string());
+        let line = || div().my_1().h(px(1.)).bg(rgb(LINE));
+        let close = |this: &mut Self| this.prof_menu = None;
+        let mut list = div().id("prof-apps").max_h(px(320.)).overflow_y_scroll().flex().flex_col();
+        let mut menu = div()
+            .id("prof-menu")
+            .occlude()
+            .w(px(240.))
+            .p_1()
+            .flex()
+            .flex_col()
+            .bg(rgb(PANEL))
+            .border_1()
+            .border_color(rgb(LINE))
+            .rounded_md()
+            .shadow_lg()
+            .on_mouse_down_out(cx.listener(move |this, _, _, cx| {
+                close(this);
+                cx.notify();
+            }));
+        match prof {
+            None => {
+                menu = menu
+                    .child(item("prof-new".into(), "Empty profile".into(), true, false).on_click(cx.listener(move |this, _, _, cx| {
+                        close(this);
+                        this.add_profile(None, cx);
+                    })))
+                    .child(line())
+                    .child(label("Profile for an app"));
+                for (n, app) in running.into_iter().enumerate() {
+                    list = list.child(item(("prof-new-app", n).into(), app.clone(), true, false).on_click(cx.listener(move |this, _, _, cx| {
+                        close(this);
+                        this.add_profile(Some(app.clone()), cx);
+                    })));
+                }
+            }
+            Some(_) => {
+                // Bound apps first (✓, click to remove), then running ones to add.
+                let mut apps = self.draft.apps.clone();
+                apps.extend(running.into_iter().filter(|r| !self.draft.apps.iter().any(|a| a.eq_ignore_ascii_case(r))));
+                menu = menu.child(label("Switch to this profile for"));
+                for (n, app) in apps.into_iter().enumerate() {
+                    let on = self.draft.apps.iter().any(|a| a.eq_ignore_ascii_case(&app));
+                    list = list.child(
+                        item(("prof-app", n).into(), format!("{} {app}", if on { "✓" } else { "  " }), true, false)
+                            .on_click(cx.listener(move |this, _, _, cx| this.toggle_profile_app(&app, cx))),
+                    );
+                }
+            }
+        }
+        menu = menu.child(list);
+        if prof.is_some() {
+            let can = self.host.profiles(&self.dev).0.len() > 1;
+            menu = menu.child(line()).child(item("prof-del".into(), "Delete profile".into(), can, true).when(can, |d| {
+                d.on_click(cx.listener(move |this, _, _, cx| {
+                    close(this);
+                    this.delete_profile(cx);
+                }))
+            }));
+        }
+        Some(deferred(anchored().position(pos).snap_to_window().child(menu)).with_priority(1))
     }
 
     fn delete_profile(&mut self, cx: &mut Context<Self>) {
@@ -921,24 +1055,43 @@ impl Editor {
         Some(img)
     }
 
-    /// A key press while recording: becomes the selected key's shortcut.
+    /// A key press while recording: becomes the selected key's shortcut (Esc included).
     fn record_key(&mut self, k: &Keystroke, cx: &mut Context<Self>) {
-        let m = &k.modifiers;
-        if k.key == "escape" && !(m.control || m.alt || m.shift || m.platform) {
-            self.recording = false;
+        cx.stop_propagation();
+        if k.key.is_empty() {
+            return;
+        }
+        let text = opendeck_core::hotkey::record(&held_mods(&k.modifiers), &k.key);
+        self.finish_recording(text, cx);
+    }
+
+    /// Modifiers pressed and released with no other key in between become the shortcut ("ralt").
+    fn record_mods(&mut self, m: &Modifiers, cx: &mut Context<Self>) {
+        let held = held_mods(m);
+        if held.is_empty() {
+            let mods = std::mem::take(&mut self.rec_mods);
+            if !mods.is_empty() {
+                self.finish_recording(opendeck_core::hotkey::record(&mods, ""), cx);
+            }
         } else {
-            match opendeck_core::hotkey::record(m.control, m.alt, m.shift, m.platform, &k.key) {
-                Ok(text) => {
-                    self.recording = false;
-                    self.status = None;
-                    self.value.update(cx, |t, cx| t.set_text(&text, cx));
+            for h in held {
+                if !self.rec_mods.contains(&h) {
+                    self.rec_mods.push(h);
                 }
-                // A bare modifier: keep waiting for the key.
-                Err(_) if k.key.is_empty() => {}
-                Err(e) => self.status = Some((e, true)),
             }
         }
-        cx.stop_propagation();
+    }
+
+    fn finish_recording(&mut self, text: Result<String, String>, cx: &mut Context<Self>) {
+        self.rec_mods.clear();
+        match text {
+            Ok(text) => {
+                self.recording = false;
+                self.status = None;
+                self.value.update(cx, |t, cx| t.set_text(&text, cx));
+            }
+            Err(e) => self.status = Some((e, true)),
+        }
         cx.notify();
     }
 
@@ -1108,7 +1261,25 @@ impl Editor {
             .size_full()
             .flex()
             .flex_col()
-            .child(div().flex().items_center().gap_4().px_8().pt_6().flex_none().child(title("Hello")).child(div().flex_1()).children(status).children(self.update_button(cx)))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_4()
+                    .px_8()
+                    .pt_6()
+                    .flex_none()
+                    .child(title("Hello"))
+                    .child(div().flex_1())
+                    .children(status)
+                    .children((!self.missing.is_empty()).then(|| {
+                        button("perms", "⚠ Permissions needed", false).text_color(rgb(WARN)).on_click(cx.listener(|this, _, _, cx| {
+                            this.screen = Screen::Permissions;
+                            cx.notify();
+                        }))
+                    }))
+                    .children(self.update_button(cx)),
+            )
             .child(
                 div().id("decks").flex_1().min_h_0().overflow_y_scroll().flex().flex_col().items_center().p_8().child(
                     div()
@@ -1129,6 +1300,49 @@ impl Editor {
                     .flex()
                     .child(div().px_3().py(px(6.)).rounded_md().bg(rgb(CHIP)).border_1().border_color(rgb(LINE)).text_xs().text_color(rgb(MUTED)).child(self.remote.clone())),
             )
+            .into_any_element()
+    }
+
+    /// What each missing permission is for, with buttons to ask for it.
+    fn perms_view(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let mut list = div().flex().flex_col().gap_3().w(px(520.));
+        for (i, p) in Perm::ALL.into_iter().enumerate() {
+            let ok = !self.missing.contains(&p);
+            let mut row = div()
+                .flex()
+                .items_center()
+                .gap_4()
+                .p_4()
+                .rounded_lg()
+                .bg(rgb(PANEL))
+                .border_1()
+                .border_color(rgb(LINE))
+                .child(div().flex_1().min_w_0().flex().flex_col().gap_1().child(div().text_base().font_weight(FontWeight::SEMIBOLD).child(p.title())).child(caption(p.why())));
+            if ok {
+                row = row.child(status_chip(true, "Allowed"));
+            } else {
+                row = row
+                    .child(button(("perm-ask", i), "Allow", true).on_click(cx.listener(move |_, _, _, _| p.request())))
+                    .child(button(("perm-open", i), "Open Settings", false).on_click(cx.listener(move |_, _, _, _| p.open_settings())));
+            }
+            list = list.child(row);
+        }
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap_6()
+            .p_8()
+            .child(title("Permissions"))
+            .child(caption("OpenDeck OS needs these macOS permissions. Turn the app on in System Settings, then come back: this screen closes by itself."))
+            .child(list)
+            .child(caption("If a deck still does not show up after allowing Input Monitoring, quit and reopen the app."))
+            .child(button("perm-later", "Later", false).on_click(cx.listener(|this, _, _, cx| {
+                this.screen = Screen::Home;
+                cx.notify();
+            })))
             .into_any_element()
     }
 
@@ -1155,10 +1369,12 @@ impl Editor {
                     .border_color(rgb(if on { ACCENT } else { BG }))
                     .hover(|s| s.text_color(rgb(FG)))
                     .child(n)
-                    .on_click(cx.listener(move |this, _, _, cx| this.select_profile(i, cx))),
+                    .on_click(cx.listener(move |this, _, _, cx| this.select_profile(i, cx)))
+                    .on_mouse_down(MouseButton::Right, cx.listener(move |this, e: &MouseDownEvent, _, cx| this.open_prof_menu(Some(i), e.position, cx))),
             );
         }
-        row.child(icon_btn("add-prof", "+").ml_2().on_click(cx.listener(|this, _, _, cx| this.add_profile(cx)))).into_any_element()
+        row.child(icon_btn("add-prof", "+").ml_2().on_mouse_down(MouseButton::Left, cx.listener(|this, e: &MouseDownEvent, _, cx| this.open_prof_menu(None, e.position, cx))))
+            .into_any_element()
     }
 
     fn nav_item(&self, nav: Nav, g: &'static str, text: &'static str, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -1655,7 +1871,7 @@ impl Editor {
         if kind.has_text() {
             let hint = match kind {
                 Kind::Url => "URL (https://… or mailto:…)",
-                Kind::Hotkey => "Keys, e.g. cmd+shift+4, ctrl+c, f5, playpause",
+                Kind::Hotkey => "Keys, e.g. cmd+shift+4, ctrl+c, f5, ralt, playpause",
                 Kind::App => "App name or path, e.g. Safari, notepad.exe",
                 _ => "Command (runs on this computer)",
             };
@@ -1672,8 +1888,9 @@ impl Editor {
                         .border_1()
                         .border_color(rgb(DANGER))
                         .text_sm()
-                        .child("● Press keys… (Esc)")
+                        .child("● Press keys… (click to cancel)")
                         .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| this.record_key(&ev.keystroke, cx)))
+                        .on_modifiers_changed(cx.listener(|this, ev: &ModifiersChangedEvent, _, cx| this.record_mods(&ev.modifiers, cx)))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.recording = false;
                             cx.notify();
@@ -1681,6 +1898,7 @@ impl Editor {
                 } else {
                     button("rec", "● Record", false).on_click(cx.listener(|this, _, window, cx| {
                         this.recording = true;
+                        this.rec_mods.clear();
                         window.focus(&this.rec_focus);
                         cx.notify();
                     }))
@@ -1770,7 +1988,54 @@ impl Render for Editor {
         let screen = match self.screen {
             Screen::Home => self.home(cx),
             Screen::Device => self.device_view(cx),
+            Screen::Permissions => self.perms_view(cx),
         };
-        div().size_full().bg(rgb(BG)).text_color(rgb(FG)).child(screen).children(self.context_menu(cx))
+        div().size_full().bg(rgb(BG)).text_color(rgb(FG)).child(screen).children(self.context_menu(cx)).children(self.profile_menu(cx))
     }
+}
+
+/// The modifiers held now, with the physical side (left/right) where the platform tells it.
+fn held_mods(m: &Modifiers) -> Vec<Mod> {
+    let on = [(m.control, Modifier::Ctrl), (m.alt, Modifier::Alt), (m.shift, Modifier::Shift), (m.platform, Modifier::Meta)];
+    let sides = held_sides();
+    let mut out = vec![];
+    for (i, (down, kind)) in on.into_iter().enumerate() {
+        if !down {
+            continue;
+        }
+        match sides.map(|s| s[i]) {
+            Some((true, false)) => out.push((kind, Side::Left)),
+            Some((false, true)) => out.push((kind, Side::Right)),
+            Some((true, true)) => out.extend([(kind, Side::Left), (kind, Side::Right)]),
+            _ => out.push((kind, Side::Either)),
+        }
+    }
+    out
+}
+
+/// (left, right) held for ctrl, alt, shift, cmd/win. macOS: the device bits of the event being handled.
+#[cfg(target_os = "macos")]
+fn held_sides() -> Option<[(bool, bool); 4]> {
+    let mtm = objc2::MainThreadMarker::new()?;
+    let ev = objc2_app_kit::NSApplication::sharedApplication(mtm).currentEvent()?;
+    let f = ev.modifierFlags().0;
+    // NX_DEVICE*KEYMASK from IOKit's IOLLEvent.h.
+    let b = |mask: usize| f & mask != 0;
+    Some([(b(0x1), b(0x2000)), (b(0x20), b(0x40)), (b(0x2), b(0x4)), (b(0x8), b(0x10))])
+}
+
+#[cfg(target_os = "windows")]
+fn held_sides() -> Option<[(bool, bool); 4]> {
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetKeyState(vk: i32) -> i16;
+    }
+    let d = |vk: i32| unsafe { GetKeyState(vk) } < 0;
+    // VK_LCONTROL/RCONTROL, VK_LMENU/RMENU, VK_LSHIFT/RSHIFT, VK_LWIN/RWIN.
+    Some([(d(0xA2), d(0xA3)), (d(0xA4), d(0xA5)), (d(0xA0), d(0xA1)), (d(0x5B), d(0x5C))])
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn held_sides() -> Option<[(bool, bool); 4]> {
+    None
 }
