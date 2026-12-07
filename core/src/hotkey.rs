@@ -169,8 +169,28 @@ pub fn record(mods: &[Mod], key: &str) -> Result<String, String> {
     Ok(text)
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+/// What to do with a shortcut: press and hold it, let go of it, or both (a tap).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Phase {
+    Down,
+    Up,
+    Click,
+}
+
+/// Tap the shortcut.
 pub fn send(hk: &HotKey) -> anyhow::Result<()> {
+    send_phase(hk, Phase::Click)
+}
+
+impl HotKey {
+    /// Media keys act once; holding them means nothing.
+    pub fn is_media(&self) -> bool {
+        matches!(self.key, Named::VolumeUp | Named::VolumeDown | Named::Mute | Named::PlayPause | Named::NextTrack | Named::PrevTrack)
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub fn send_phase(hk: &HotKey, phase: Phase) -> anyhow::Result<()> {
     use enigo::{Direction, Enigo, Key, Keyboard, Settings};
     let mut e = Enigo::new(&Settings::default()).map_err(|err| match err {
         #[cfg(target_os = "macos")]
@@ -207,12 +227,25 @@ pub fn send(hk: &HotKey) -> anyhow::Result<()> {
         Named::NextTrack => Key::MediaNextTrack,
         Named::PrevTrack => Key::MediaPrevTrack,
     };
-    for m in &hk.mods {
-        e.key(mod_key(m), Direction::Press)?;
+    let phase = match phase {
+        Phase::Down if hk.is_media() => Phase::Click,
+        Phase::Up if hk.is_media() => return Ok(()),
+        p => p,
+    };
+    if phase != Phase::Up {
+        for m in &hk.mods {
+            e.key(mod_key(m), Direction::Press)?;
+        }
     }
-    let res = e.key(key, Direction::Click);
-    for m in hk.mods.iter().rev() {
-        let _ = e.key(mod_key(m), Direction::Release);
+    let res = match phase {
+        Phase::Down => e.key(key, Direction::Press),
+        Phase::Up => e.key(key, Direction::Release),
+        Phase::Click => e.key(key, Direction::Click),
+    };
+    if phase != Phase::Down {
+        for m in hk.mods.iter().rev() {
+            let _ = e.key(mod_key(m), Direction::Release);
+        }
     }
     res?;
     Ok(())
@@ -272,7 +305,7 @@ fn char_key(c: char) -> enigo::Key {
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-pub fn send(_: &HotKey) -> anyhow::Result<()> {
+pub fn send_phase(_: &HotKey, _: Phase) -> anyhow::Result<()> {
     anyhow::bail!("hotkey actions are supported on macOS and Windows only")
 }
 

@@ -129,7 +129,14 @@ pub fn render_key(cfg: Option<&KeyCfg>, size: u32) -> RgbImage {
 
 /// What a key shows: background, optional picture, title and an optional OK/alert flash.
 pub fn compose(color: [u8; 3], image: Option<&DynamicImage>, title: &str, flash: Option<bool>, size: u32) -> RgbImage {
-    let mut img = RgbImage::from_pixel(size, size, Rgb(color));
+    compose_over(RgbImage::from_pixel(size, size, Rgb(color)), image, title, flash)
+}
+
+/// `compose` on a given background (a flat colour or a piece of the deck wallpaper).
+pub fn compose_over(mut img: RgbImage, image: Option<&DynamicImage>, title: &str, flash: Option<bool>) -> RgbImage {
+    let size = img.width();
+    let flat = img.pixels().all(|p| p == img.get_pixel(0, 0));
+    let color = img.get_pixel(0, 0).0;
     if let Some(pic) = image {
         let pic = pic.resize_to_fill(size, size, imageops::FilterType::Triangle).to_rgba8();
         for (dst, src) in img.pixels_mut().zip(pic.pixels()) {
@@ -149,7 +156,7 @@ pub fn compose(color: [u8; 3], image: Option<&DynamicImage>, title: &str, flash:
         draw_text(&mut img, if ok { "OK" } else { "!" }, [255, 255, 255], false);
         return img;
     }
-    if image.is_some() && !title.is_empty() {
+    if (image.is_some() || !flat) && !title.is_empty() {
         // Title over a picture: white with a dark shadow, at the bottom (Stream Deck default).
         draw_text_at(&mut img, title, [0, 0, 0], true, 1);
         draw_text_at(&mut img, title, [255, 255, 255], true, 0);

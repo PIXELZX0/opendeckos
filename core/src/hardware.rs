@@ -82,27 +82,38 @@ pub fn run(host: Arc<Host>) {
 
         let mut dead = vec![];
         for (id, o) in open.iter_mut() {
-            match o.deck.read_keys(20) {
-                Ok(Some(states)) => {
-                    for (i, down) in states.iter().enumerate() {
-                        let was = o.prev.get(i).copied().unwrap_or(false);
-                        if *down && !was {
-                            host.press(&o.dev, i);
-                        } else if !*down && was {
-                            host.release(&o.dev, i);
+            // Every report waiting in the queue, not one per pass: a quick tap is a down and an
+            // up report back to back, and both must be seen in order.
+            let mut timeout = 20;
+            for _ in 0..64 {
+                match o.deck.read_keys(timeout) {
+                    Ok(Some(states)) => {
+                        for (i, down) in states.iter().enumerate() {
+                            let was = o.prev.get(i).copied().unwrap_or(false);
+                            if *down && !was {
+                                host.press(&o.dev, i);
+                            } else if !*down && was {
+                                host.release(&o.dev, i);
+                            }
                         }
+                        o.prev = states;
+                        timeout = 0;
                     }
-                    o.prev = states;
+                    Ok(None) => break,
+                    Err(_) => {
+                        dead.push(id.clone());
+                        break;
+                    }
                 }
-                Ok(None) => {}
-                Err(_) => dead.push(id.clone()),
             }
             if o.drawn != host.version.load(Ordering::SeqCst) && redraw(&host, o).is_err() {
                 dead.push(id.clone());
             }
         }
         for id in dead {
-            open.remove(&id);
+            if let Some(o) = open.remove(&id) {
+                host.release_all(&o.dev);
+            }
             eprintln!("device disconnected");
             last_scan = Instant::now() - Duration::from_secs(60);
         }

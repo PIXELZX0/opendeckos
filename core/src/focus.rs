@@ -36,6 +36,70 @@ pub fn running() -> Vec<String> {
     v
 }
 
+/// An app to pick from a list: `bind` is the name to bind pages/profiles to (what `frontmost`
+/// reports), `open` what an Open App action launches.
+#[derive(Debug, Clone, PartialEq)]
+pub struct App {
+    pub name: String,
+    pub bind: Option<String>,
+    pub open: Option<String>,
+}
+
+/// Installed and running apps, by name.
+pub fn apps() -> Vec<App> {
+    let mut v: Vec<App> = installed();
+    for name in running() {
+        match v.iter_mut().find(|a| a.name.eq_ignore_ascii_case(&name) || a.bind.as_deref().is_some_and(|b| b.eq_ignore_ascii_case(&name))) {
+            Some(a) => a.bind = a.bind.take().or(Some(name)),
+            None => v.push(App { bind: Some(name.clone()), open: cfg!(target_os = "macos").then(|| name.clone()), name }),
+        }
+    }
+    v.sort_by_key(|a| a.name.to_lowercase());
+    v.dedup_by(|a, b| a.name.eq_ignore_ascii_case(&b.name));
+    v
+}
+
+/// macOS: `.app` bundles in the Applications folders. Windows: Start menu shortcuts.
+fn installed() -> Vec<App> {
+    let mut out = vec![];
+    #[cfg(target_os = "macos")]
+    {
+        let home = std::env::var("HOME").unwrap_or_default();
+        for dir in ["/Applications".into(), "/Applications/Utilities".into(), "/System/Applications".into(), "/System/Applications/Utilities".into(), format!("{home}/Applications")] {
+            for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+                let p = e.path();
+                if p.extension().is_some_and(|x| x == "app") {
+                    let name = p.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+                    out.push(App { bind: Some(name.clone()), open: Some(p.to_string_lossy().into_owned()), name });
+                }
+            }
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        fn walk(dir: &std::path::Path, out: &mut Vec<App>, depth: u8) {
+            for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+                let p = e.path();
+                if p.is_dir() && depth < 3 {
+                    walk(&p, out, depth + 1);
+                } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("lnk")) {
+                    let name = p.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+                    if !name.to_lowercase().contains("uninstall") {
+                        // ponytail: binding needs the exe name, which a .lnk hides; running apps supply it.
+                        out.push(App { bind: None, open: Some(p.to_string_lossy().into_owned()), name });
+                    }
+                }
+            }
+        }
+        for var in ["ProgramData", "APPDATA"] {
+            if let Ok(base) = std::env::var(var) {
+                walk(&std::path::Path::new(&base).join(r"Microsoft\Windows\Start Menu\Programs"), &mut out, 0);
+            }
+        }
+    }
+    out
+}
+
 /// App names of `lsappinfo list` entries of type Foreground (apps with a Dock icon).
 pub fn parse_list(s: &str) -> Vec<String> {
     let mut out = vec![];

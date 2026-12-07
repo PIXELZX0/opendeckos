@@ -44,6 +44,17 @@ enum Screen {
     Permissions,
 }
 
+/// What a picked app goes into.
+#[derive(Clone, Copy, PartialEq)]
+enum AppTarget {
+    /// The selected key's Open App action.
+    Action,
+    /// Apps that show the current page.
+    Page,
+    /// Apps that switch to the shown profile.
+    Profile,
+}
+
 /// Sections of the deck screen (left menu).
 #[derive(Clone, Copy, PartialEq)]
 enum Nav {
@@ -345,6 +356,9 @@ pub struct Editor {
     menu: Option<(usize, Point<Pixels>)>,
     /// Profile menu: the profile right-clicked (None: the "+" menu), where it opened, running apps.
     prof_menu: Option<(Option<usize>, Point<Pixels>, Vec<String>)>,
+    /// App picker: what it fills, where it opened, the apps to choose from.
+    app_pick: Option<(AppTarget, Point<Pixels>, Vec<opendeck_core::focus::App>)>,
+    app_filter: Entity<TextInput>,
     /// Key copied with the right-click menu.
     clip: Option<KeyCfg>,
     rec_focus: FocusHandle,
@@ -375,6 +389,7 @@ impl Editor {
         let icon = mk(cx, "Custom image path (optional)");
         let value = mk(cx, "");
         let hex = mk(cx, "#rrggbb");
+        let app_filter = mk(cx, "Search apps");
         let subs = vec![
             cx.observe(&search, |_, _, cx| cx.notify()),
             cx.observe(&filter, |_, _, cx| cx.notify()),
@@ -386,6 +401,7 @@ impl Editor {
             cx.observe(&icon, |this, _, cx| this.on_icon(cx)),
             cx.observe(&value, |this, _, cx| this.on_value(cx)),
             cx.observe(&hex, |this, _, cx| this.on_hex(cx)),
+            cx.observe(&app_filter, |_, _, cx| cx.notify()),
         ];
         // Start on the first connected deck, if any.
         let dev = host.devices().into_iter().next().unwrap_or_default();
@@ -430,6 +446,8 @@ impl Editor {
             perms_checked: Instant::now(),
             menu: None,
             prof_menu: None,
+            app_pick: None,
+            app_filter,
             clip: None,
             rec_focus: cx.focus_handle(),
             screen: Screen::Home,
@@ -696,6 +714,127 @@ impl Editor {
             None => apps.push(app.to_string()),
         }
         self.profile_apps.update(cx, |t, cx| t.set_text(&apps.join(", "), cx));
+    }
+
+    fn open_app_pick(&mut self, target: AppTarget, pos: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let mut apps = opendeck_core::focus::apps();
+        apps.retain(|a| if target == AppTarget::Action { a.open.is_some() } else { a.bind.is_some() });
+        self.app_filter.update(cx, |t, cx| t.set_text("", cx));
+        window.focus(&self.app_filter.focus_handle(cx));
+        self.app_pick = Some((target, pos, apps));
+        cx.notify();
+    }
+
+    /// Apps bound to the current page or the shown profile.
+    fn bound_apps(&self, target: AppTarget) -> Vec<String> {
+        match target {
+            AppTarget::Page => self.draft.pages.get(self.page).map(|p| p.apps.clone()).unwrap_or_default(),
+            AppTarget::Profile => self.draft.apps.clone(),
+            AppTarget::Action => vec![],
+        }
+    }
+
+    fn set_bound_apps(&mut self, target: AppTarget, apps: Vec<String>, cx: &mut Context<Self>) {
+        let input = if target == AppTarget::Page { &self.page_apps } else { &self.profile_apps };
+        input.update(cx, |t, cx| t.set_text(&apps.join(", "), cx));
+    }
+
+    fn pick_app(&mut self, target: AppTarget, app: &opendeck_core::focus::App, cx: &mut Context<Self>) {
+        self.app_pick = None;
+        match target {
+            AppTarget::Action => {
+                let v = app.open.clone().unwrap_or_default();
+                self.value.update(cx, |t, cx| t.set_text(&v, cx));
+            }
+            _ => {
+                let mut apps = self.bound_apps(target);
+                let b = app.bind.clone().unwrap_or_default();
+                if !apps.iter().any(|a| a.eq_ignore_ascii_case(&b)) {
+                    apps.push(b);
+                }
+                self.set_bound_apps(target, apps, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Bound apps as chips (✕ removes) and a button that opens the picker.
+    fn app_chips(&self, target: AppTarget, cx: &mut Context<Self>) -> Div {
+        let mut row = div().flex().flex_wrap().items_center().gap_2();
+        for (n, a) in self.bound_apps(target).into_iter().enumerate() {
+            row = row.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .pl_3()
+                    .pr_1()
+                    .py(px(3.))
+                    .rounded_md()
+                    .bg(rgb(RAISED))
+                    .text_sm()
+                    .child(a.clone())
+                    .child(icon_btn(("app-x", n), "✕").size(px(20.)).text_xs().on_click(cx.listener(move |this, _, _, cx| {
+                        let mut apps = this.bound_apps(target);
+                        apps.retain(|x| x != &a);
+                        this.set_bound_apps(target, apps, cx);
+                    }))),
+            );
+        }
+        row.child(button("app-add", "+ Add app", false).on_mouse_down(MouseButton::Left, cx.listener(move |this, e: &MouseDownEvent, window, cx| this.open_app_pick(target, e.position, window, cx))))
+    }
+
+    /// Searchable list of apps; picking one fills the picker's target.
+    fn app_picker(&mut self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let (target, pos, apps) = self.app_pick.clone()?;
+        let q = self.app_filter.read(cx).text().trim().to_lowercase();
+        let mut list = div().id("app-list").max_h(px(360.)).overflow_y_scroll().flex().flex_col();
+        let mut any = false;
+        for (n, a) in apps.into_iter().filter(|a| a.name.to_lowercase().contains(&q)).enumerate() {
+            any = true;
+            list = list.child(
+                div()
+                    .id(("app-pick", n))
+                    .px_3()
+                    .py_1()
+                    .rounded_sm()
+                    .text_sm()
+                    .truncate()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(ACCENT)).text_color(rgb(ON_ACCENT)))
+                    .child(a.name.clone())
+                    .on_click(cx.listener(move |this, _, _, cx| this.pick_app(target, &a, cx))),
+            );
+        }
+        if !any {
+            list = list.child(div().px_3().py_1().child(caption("No app found")));
+        }
+        Some(
+            deferred(
+                anchored().position(pos).snap_to_window().child(
+                    div()
+                        .id("app-picker")
+                        .occlude()
+                        .w(px(280.))
+                        .p_1()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .bg(rgb(PANEL))
+                        .border_1()
+                        .border_color(rgb(LINE))
+                        .rounded_md()
+                        .shadow_lg()
+                        .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                            this.app_pick = None;
+                            cx.notify();
+                        }))
+                        .child(self.app_filter.clone())
+                        .child(list),
+                ),
+            )
+            .with_priority(1),
+        )
     }
 
     fn open_prof_menu(&mut self, prof: Option<usize>, pos: Point<Pixels>, cx: &mut Context<Self>) {
@@ -1004,6 +1143,25 @@ impl Editor {
         cx.notify();
     }
 
+    fn pick_wallpaper(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Use as wallpaper".into()) });
+        cx.spawn(async move |this: WeakEntity<Editor>, cx: &mut AsyncApp| {
+            let Ok(Ok(Some(paths))) = rx.await else { return };
+            let Some(path) = paths.into_iter().next() else { return };
+            let ok = render::load_image(&path).is_some();
+            let _ = this.update(cx, |ed, cx| {
+                if ok {
+                    ed.draft.background = Some(path.to_string_lossy().into_owned());
+                    ed.status = None;
+                } else {
+                    ed.status = Some(("Not a picture OpenDeck OS can read (PNG, JPEG or SVG)".into(), true));
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn install_plugin(&mut self, cx: &mut Context<Self>) {
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: true,
@@ -1041,15 +1199,19 @@ impl Editor {
 
     /// The key face exactly as the device draws it (cached until the key or host state changes).
     fn face(&mut self, i: usize) -> Option<Arc<Image>> {
-        let cfg = self.draft.key(self.page, i)?;
+        let cfg = self.draft.key(self.page, i);
+        // Empty keys show the wallpaper, if any.
+        if cfg.is_none() && self.draft.background.is_none() {
+            return None;
+        }
         let ctx = context(&self.dev, self.page, i);
-        let sig = format!("{}|{}|{}", ctx, self.host.version.load(Ordering::SeqCst), serde_json::to_string(cfg).unwrap_or_default());
+        let sig = format!("{}|{}|{}|{:?}", ctx, self.host.version.load(Ordering::SeqCst), serde_json::to_string(&cfg).unwrap_or_default(), self.draft.background);
         if let Some((s, img)) = self.faces.get(&i) {
             if *s == sig {
                 return Some(img.clone());
             }
         }
-        let png = render::encode_png(&self.host.render_cfg(Some(cfg), &ctx, FACE_PX));
+        let png = render::encode_png(&self.host.render_cfg(cfg, &ctx, FACE_PX));
         let img = Arc::new(Image::from_bytes(ImageFormat::Png, png));
         self.faces.insert(i, (sig, img.clone()));
         Some(img)
@@ -1141,10 +1303,9 @@ impl Editor {
                 this.menu = Some((i, e.position));
                 cx.notify();
             }));
+        let has_key = self.draft.key(page, i).is_some();
         if let Some(face) = face {
-            d = d
-                .on_drag(DragKey { index: i, name }, |d: &DragKey, _, _, cx| cx.new(|_| d.clone()))
-                .child(img(face).size_full());
+            d = d.when(has_key, |d| d.on_drag(DragKey { index: i, name }, |d: &DragKey, _, _, cx| cx.new(|_| d.clone()))).child(img(face).size_full());
         } else if !hint.is_empty() {
             d = d.flex().items_center().justify_center().text_color(rgb(MUTED)).child(hint);
         }
@@ -1576,7 +1737,7 @@ impl Editor {
             .child(section("Name"))
             .child(self.page_name.clone())
             .child(section("Show automatically while these apps are in front"))
-            .child(self.page_apps.clone())
+            .child(self.app_chips(AppTarget::Page, cx))
             .child(
                 div()
                     .flex()
@@ -1626,9 +1787,29 @@ impl Editor {
                     .child(section("Name"))
                     .child(self.profile_name.clone())
                     .child(section("Switch to this profile while these apps are in front"))
-                    .child(self.profile_apps.clone()),
+                    .child(self.app_chips(AppTarget::Profile, cx)),
             );
         }
+        let wp = self.draft.background.clone();
+        let wp_name = wp.as_deref().map(|p| std::path::Path::new(p).file_name().map_or(p.to_string(), |n| n.to_string_lossy().into_owned()));
+        col = col.child(
+            card("Wallpaper")
+                .child(caption("A picture spread over the keys. Keys without a colour of their own show it through."))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(div().flex_1().min_w_0().truncate().text_sm().text_color(rgb(if wp.is_some() { FG } else { MUTED })).child(wp_name.unwrap_or_else(|| "None".into())))
+                        .child(button("wp-pick", "Choose image…", false).on_click(cx.listener(|this, _, _, cx| this.pick_wallpaper(cx))))
+                        .when(wp.is_some(), |d| {
+                            d.child(button("wp-clear", "Remove", false).text_color(rgb(DANGER)).on_click(cx.listener(|this, _, _, cx| {
+                                this.draft.background = None;
+                                cx.notify();
+                            })))
+                        }),
+                ),
+        );
         col = col.child(
             card("Layout")
                 .child(
@@ -1872,7 +2053,7 @@ impl Editor {
             let hint = match kind {
                 Kind::Url => "URL (https://… or mailto:…)",
                 Kind::Hotkey => "Keys, e.g. cmd+shift+4, ctrl+c, f5, ralt, playpause",
-                Kind::App => "App name or path, e.g. Safari, notepad.exe",
+                Kind::App => "App to open",
                 _ => "Command (runs on this computer)",
             };
             p = p.child(section("Action")).child(caption(hint));
@@ -1904,6 +2085,26 @@ impl Editor {
                     }))
                 };
                 p = p.child(div().flex().gap_2().items_center().child(div().flex_1().min_w_0().child(self.value.clone())).child(rec));
+            } else if kind == Kind::App {
+                let v = self.value.read(cx).text().to_string();
+                let name = std::path::Path::new(&v).file_stem().map_or(v.clone(), |s| s.to_string_lossy().into_owned());
+                p = p.child(
+                    div()
+                        .id("app-choose")
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .px_3()
+                        .py_1()
+                        .rounded_md()
+                        .bg(rgb(RAISED))
+                        .cursor_pointer()
+                        .hover(|s| s.opacity(0.85))
+                        .text_sm()
+                        .child(div().flex_1().truncate().text_color(rgb(if v.is_empty() { MUTED } else { FG })).child(if v.is_empty() { "Choose an app…".to_string() } else { name }))
+                        .child("▾")
+                        .on_mouse_down(MouseButton::Left, cx.listener(|this, e: &MouseDownEvent, window, cx| this.open_app_pick(AppTarget::Action, e.position, window, cx))),
+                );
             } else {
                 p = p.child(self.value.clone());
             }
@@ -1990,7 +2191,7 @@ impl Render for Editor {
             Screen::Device => self.device_view(cx),
             Screen::Permissions => self.perms_view(cx),
         };
-        div().size_full().bg(rgb(BG)).text_color(rgb(FG)).child(screen).children(self.context_menu(cx)).children(self.profile_menu(cx))
+        div().size_full().bg(rgb(BG)).text_color(rgb(FG)).child(screen).children(self.context_menu(cx)).children(self.profile_menu(cx)).children(self.app_picker(cx))
     }
 }
 

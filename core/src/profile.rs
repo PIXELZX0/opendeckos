@@ -82,6 +82,9 @@ pub struct Profile {
     /// Switch to this profile while one of these apps is in front (see `Page::apps` for the names).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub apps: Vec<String>,
+    /// Wallpaper spread over the key grid (image path); keys with the default colour show it through.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<String>,
 }
 
 /// A hardware deck's profiles (`devices/<model>.json`); `active` is the one shown.
@@ -134,6 +137,7 @@ impl Default for Profile {
             brightness: 70,
             strip: 0,
             apps: vec![],
+            background: None,
             pages: vec![
                 Page {
                     name: "Home".into(),

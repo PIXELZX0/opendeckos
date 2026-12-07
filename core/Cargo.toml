@@ -1,6 +1,6 @@
 [package]
 name = "opendeck-core"
-version = "0.1.2"
+version = "0.1.3"
 edition = "2021"
 license = "MIT"
 description = "OpenDeck OS core: stream-deck style device drivers, profiles, actions and remote bridge"

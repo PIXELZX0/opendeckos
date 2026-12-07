@@ -98,7 +98,8 @@ pub fn parse_event(m: &[u8]) -> Option<(usize, bool)> {
         return None;
     }
     let k = match m[4] {
-        i @ 0..=2 => 2 - i as usize, // hardware numbers the keys right to left
+        // Hardware numbers the keys right to left, i.e. top to bottom on the upright keypad.
+        i @ 0..=2 => i as usize,
         5 => 3,                      // knob left
         3 => 4,                      // knob press
         4 => 5,                      // knob right
@@ -191,7 +192,7 @@ mod tests {
         assert_eq!(r.len(), 64);
         let m = decode(&r).unwrap();
         assert_eq!(&m[..6], &[0x8b, 0x10, 0x71, 0x01, 0x02, 0]);
-        assert_eq!(parse_event(&m), Some((0, true))); // leftmost key
+        assert_eq!(parse_event(&m), Some((2, true))); // bottom (leftmost) key
     }
     #[test]
     fn hooks_mode_report() {
@@ -201,8 +202,8 @@ mod tests {
     }
     #[test]
     fn events() {
-        assert_eq!(parse_event(&[0x8b, 0x10, 0x6f, 0x01, 0x00]), Some((2, true)));
-        assert_eq!(parse_event(&[0x8b, 0x10, 0x6f, 0x00, 0x00]), Some((2, false)));
+        assert_eq!(parse_event(&[0x8b, 0x10, 0x6f, 0x01, 0x00]), Some((0, true))); // top key
+        assert_eq!(parse_event(&[0x8b, 0x10, 0x6f, 0x00, 0x00]), Some((0, false)));
         assert_eq!(parse_event(&[0x8b, 0x10, 0x73, 0x01, 0x05]), Some((3, true)));
         assert_eq!(parse_event(&[0x8b, 0x10, 0x6e, 0x01, 0x03]), Some((4, true)));
         assert_eq!(parse_event(&[0x8b, 0x10, 0x72, 0x01, 0x04]), Some((5, true)));

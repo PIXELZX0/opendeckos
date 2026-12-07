@@ -105,6 +105,14 @@ pub struct Layout {
     pub dials: usize,
 }
 
+/// A held deck key that needs a release.
+enum Held {
+    /// Plugin key: its context at press time.
+    Plugin(String),
+    /// Shortcut held down while the key is.
+    Hotkey(crate::hotkey::HotKey),
+}
+
 pub struct Host {
     pub token: String,
     /// Default profile file; device profiles live in `devices/` next to it.
@@ -120,8 +128,8 @@ pub struct Host {
     /// Default pictures (favicons, app icons) by source; None while loading or when unavailable.
     auto_icons: Arc<Mutex<HashMap<String, Option<Arc<DynamicImage>>>>>,
     plugin_tx: OnceLock<UnboundedSender<Cmd>>,
-    /// Plugin keys currently held: (deck, key index) -> context at press time.
-    held: Mutex<HashMap<(String, usize), String>>,
+    /// Keys currently held: (deck, key index) -> what to let go of on release.
+    held: Mutex<HashMap<(String, usize), Held>>,
     /// Port of the Stream Deck SDK WebSocket (plugins and property inspectors), once started.
     pub plugin_port: OnceLock<u16>,
 }
@@ -207,6 +215,7 @@ impl Host {
                         brightness: def.brightness,
                         pages: vec![Page { name: "Home".into(), ..Default::default() }],
                         apps: vec![],
+                        background: None,
                     }
                 };
                 let d = Deck::new(vec![p], 0);
@@ -401,11 +410,15 @@ impl Host {
 
     /// Handle a key press on deck `dev` (hardware or a remote client).
     pub fn press(&self, dev: &str, key: usize) {
+        // A release the deck never reported: let go of the old press first so nothing sticks.
+        if self.held.lock().unwrap().contains_key(&(dev.to_string(), key)) {
+            self.release(dev, key);
+        }
         let page = self.page(dev);
         let Some(action) = self.profile(dev).key(page, key).map(|k| k.action.clone()) else { return };
         if let Action::Plugin { .. } = action {
             let ctx = context(dev, page, key);
-            self.held.lock().unwrap().insert((dev.to_string(), key), ctx.clone());
+            self.held.lock().unwrap().insert((dev.to_string(), key), Held::Plugin(ctx.clone()));
             self.send_plugin(Cmd::KeyDown(ctx));
             return;
         }
@@ -413,6 +426,21 @@ impl Host {
             match self.profiles(dev).0.iter().position(|n| n.eq_ignore_ascii_case(profile.trim())) {
                 Some(i) => self.select_profile(dev, i),
                 None => eprintln!("no profile named {profile:?} on {dev:?}"),
+            }
+            return;
+        }
+        // Shortcuts stay down while the key is held (push-to-talk, hold-to-scroll...).
+        if let Action::Hotkey { keys } = &action {
+            if keys.trim().is_empty() {
+                return;
+            }
+            let res = crate::hotkey::parse(keys).map_err(anyhow::Error::msg).and_then(|hk| {
+                crate::hotkey::send_phase(&hk, crate::hotkey::Phase::Down)?;
+                self.held.lock().unwrap().insert((dev.to_string(), key), Held::Hotkey(hk));
+                Ok(())
+            });
+            if let Err(e) = res {
+                eprintln!("action failed: {e:#}");
             }
             return;
         }
@@ -426,11 +454,28 @@ impl Host {
         }
     }
 
-    /// Key released (plugins get `keyUp`; built-in actions fire on press).
-    /// Uses the context from the press, so the right plugin gets keyUp even if the page changed meanwhile.
+    /// Key released: plugins get `keyUp`, held shortcuts are let go; other built-in actions fire on press.
+    /// Uses what the press held, so the right thing is released even if the page changed meanwhile.
     pub fn release(&self, dev: &str, key: usize) {
-        if let Some(ctx) = self.held.lock().unwrap().remove(&(dev.to_string(), key)) {
-            self.send_plugin(Cmd::KeyUp(ctx));
+        let held = self.held.lock().unwrap().remove(&(dev.to_string(), key));
+        match held {
+            Some(Held::Plugin(ctx)) => {
+                self.send_plugin(Cmd::KeyUp(ctx));
+            }
+            Some(Held::Hotkey(hk)) => {
+                if let Err(e) = crate::hotkey::send_phase(&hk, crate::hotkey::Phase::Up) {
+                    eprintln!("releasing shortcut failed: {e:#}");
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// Release every key held on `dev` (it was unplugged), so no shortcut stays stuck down.
+    pub fn release_all(&self, dev: &str) {
+        let keys: Vec<usize> = self.held.lock().unwrap().keys().filter(|(d, _)| d == dev).map(|(_, k)| *k).collect();
+        for k in keys {
+            self.release(dev, k);
         }
     }
 
@@ -556,10 +601,18 @@ impl Host {
 
     /// Render `cfg` as it would appear at `ctx`, including plugin titles/images/state.
     pub fn render_cfg(&self, cfg: Option<&KeyCfg>, ctx: &str, size: u32) -> RgbImage {
-        let Some(cfg) = cfg else { return render::render_key(None, size) };
+        let bg = self.wallpaper_tile(ctx, size);
+        let Some(cfg) = cfg else { return bg.unwrap_or_else(|| render::render_key(None, size)) };
         let custom = cfg.icon.as_deref().and_then(|p| self.icon(Path::new(p)));
-        // The action's colour tile unless the user picked a background colour.
-        let tiled = cfg.color == crate::profile::DEFAULT_COLOR || cfg.color == [0, 0, 0];
+        let plain = cfg.color == crate::profile::DEFAULT_COLOR || cfg.color == [0, 0, 0];
+        // Keys without a colour of their own let the wallpaper show through.
+        let bg = bg.filter(|_| plain);
+        // The action's colour tile unless the user picked a background colour or there is a wallpaper.
+        let tiled = plain && bg.is_none();
+        let compose = |color: [u8; 3], image: Option<&DynamicImage>, title: &str, flash: Option<bool>| match &bg {
+            Some(b) => render::compose_over(b.clone(), image, title, flash),
+            None => render::compose(color, image, title, flash, size),
+        };
         // Text keys (clock, date, page indicator) use the tile's colour as a flat background.
         let text_color = match icons::tile(&cfg.action) {
             Some((_, bottom)) if tiled => [(bottom >> 16) as u8, (bottom >> 8) as u8, bottom as u8],
@@ -570,24 +623,50 @@ impl Host {
             let p = self.profile(&dev);
             let name = p.pages.get(page).map_or("", |pg| pg.name.as_str());
             let title = if cfg.label.is_empty() { format!("{} / {}\n{name}", page + 1, p.pages.len()) } else { cfg.label.clone() };
-            return render::compose(text_color, custom.as_deref(), &title, None, size);
+            return compose(text_color, custom.as_deref(), &title, None);
         }
         if let Action::Clock | Action::Date = cfg.action {
             let t = crate::clock::now();
             let text = if cfg.action == Action::Clock { crate::clock::clock_text(t) } else { crate::clock::date_text(t) };
             let title = if cfg.label.is_empty() { text } else { format!("{text}\n{}", cfg.label) };
-            return render::compose(text_color, custom.as_deref(), &title, None, size);
+            return compose(text_color, custom.as_deref(), &title, None);
         }
         let Action::Plugin { uuid, .. } = &cfg.action else {
             let image = custom.or_else(|| self.auto_icon(&cfg.action)).or_else(|| self.builtin_icon(&cfg.action, !cfg.label.is_empty(), tiled));
-            return render::compose(cfg.color, image.as_deref(), &cfg.label, None, size);
+            return compose(cfg.color, image.as_deref(), &cfg.label, None);
         };
         let o = self.overlay(ctx);
         let cat = self.catalog();
         let state_img = cat.action(uuid).and_then(|(_, a)| a.states.get(o.state).or(a.states.first()).cloned().flatten().or(a.icon.clone()));
         let image = o.image.clone().or(custom).or_else(|| state_img.and_then(|p| self.icon(&p)));
         let title = if cfg.label.is_empty() { o.title.clone().unwrap_or_default() } else { cfg.label.clone() };
-        render::compose(cfg.color, image.as_deref(), &title, o.flash, size)
+        compose(cfg.color, image.as_deref(), &title, o.flash)
+    }
+
+    /// The piece of the profile's wallpaper behind grid key `ctx`, or None (no wallpaper, side keys).
+    /// ponytail: ignores the gaps between keys; the picture is spread as if keys touched.
+    fn wallpaper_tile(&self, ctx: &str, size: u32) -> Option<RgbImage> {
+        let (dev, _, index) = parse_context(ctx)?;
+        let p = self.profile(&dev);
+        let path = p.background.as_deref().filter(|s| !s.trim().is_empty())?;
+        if index >= p.cols * p.rows {
+            return None;
+        }
+        let (w, h) = (p.cols as u32 * size, p.rows as u32 * size);
+        let key = format!("wallpaper|{path}|{w}x{h}");
+        let full = {
+            let hit = self.auto_icons.lock().unwrap().get(&key).cloned();
+            match hit {
+                Some(img) => img,
+                None => {
+                    let img = self.icon(Path::new(path)).map(|i| Arc::new(DynamicImage::ImageRgb8(i.resize_to_fill(w, h, image::imageops::FilterType::Triangle).to_rgb8())));
+                    self.auto_icons.lock().unwrap().insert(key, img.clone());
+                    img
+                }
+            }
+        }?;
+        let (c, r) = ((index % p.cols) as u32, (index / p.cols) as u32);
+        Some(full.crop_imm(c * size, r * size, size, size).to_rgb8())
     }
 
     /// Built-in action glyph (cached).
@@ -634,6 +713,24 @@ impl Host {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn wallpaper_shows_through_plain_keys() {
+        let file = std::env::temp_dir().join(format!("odos-wp-{}.png", std::process::id()));
+        // Left half red, right half blue.
+        image::RgbImage::from_fn(100, 60, |x, _| image::Rgb(if x < 50 { [255, 0, 0] } else { [0, 0, 255] })).save(&file).unwrap();
+        let mut p = Profile::default();
+        p.background = Some(file.to_string_lossy().into_owned());
+        p.pages[0].keys.retain(|k| k.index != 0 && k.index != 4);
+        p.pages[0].keys.push(KeyCfg { index: 4, label: String::new(), color: [0, 0, 0], icon: None, action: Action::None });
+        p.pages[0].keys.retain(|k| k.index != 2);
+        p.pages[0].keys.push(KeyCfg { index: 2, label: String::new(), color: [0, 200, 0], icon: None, action: Action::None });
+        let h = Host::new(p, "t".into());
+        let px = |i| h.render_key("", 0, i, 20).get_pixel(10, 10).0;
+        assert_eq!(px(0), [255, 0, 0], "empty key, left: wallpaper");
+        assert_eq!(px(4), [0, 0, 255], "plain key, right: wallpaper");
+        assert_eq!(px(2), [0, 200, 0], "coloured key keeps its colour");
+        let _ = std::fs::remove_file(file);
+    }
     #[test]
     fn page_switching() {
         let h = Host::new(Profile::default(), "t".into());
