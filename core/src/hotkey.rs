@@ -192,7 +192,9 @@ impl HotKey {
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub fn send_phase(hk: &HotKey, phase: Phase) -> anyhow::Result<()> {
     use enigo::{Direction, Enigo, Key, Keyboard, Settings};
-    let mut e = Enigo::new(&Settings::default()).map_err(|err| match err {
+    // A held shortcut must outlive this Enigo: by default dropping it lets go of every key it pressed.
+    let settings = Settings { release_keys_when_dropped: phase != Phase::Down, ..Settings::default() };
+    let mut e = Enigo::new(&settings).map_err(|err| match err {
         #[cfg(target_os = "macos")]
         enigo::NewConError::NoPermission => anyhow::anyhow!(
             "sending shortcuts needs Accessibility permission: System Settings > Privacy & Security > Accessibility"

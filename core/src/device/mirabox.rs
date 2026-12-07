@@ -28,7 +28,8 @@ pub struct Model {
     pub extra_image: u32,
     /// Clockwise degrees applied to the picture before sending (0/90/180/270).
     pub rotation: u16,
-    /// 1: 512-byte packets, presses only. 2: 1024-byte packets, presses only. 3: 1024, press + release.
+    /// 1: 512-byte packets, 2: 1024-byte packets; both send one report per key, when it is let go
+    /// (HSV293S, checked on hardware), so holding cannot be seen. 3: 1024, press + release.
     pub proto: u8,
     /// Logical key -> 1-based image slot sent in BAT. Keys past the end have no display.
     pub slots: &'static [u8],
