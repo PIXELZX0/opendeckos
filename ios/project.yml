@@ -9,7 +9,7 @@ settings:
   base:
     DEVELOPMENT_TEAM: 77ZHH246D9
     CODE_SIGN_STYLE: Automatic
-    MARKETING_VERSION: "0.1.9"
+    MARKETING_VERSION: "0.1.10"
     CURRENT_PROJECT_VERSION: "1"
 targets:
   OpenDeckOS:
