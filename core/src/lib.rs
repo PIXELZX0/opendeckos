@@ -1,6 +1,7 @@
 //! OpenDeck OS core.
 pub mod actions;
 pub mod device;
+pub mod discord;
 pub mod edit;
 pub mod clock;
 pub mod focus;

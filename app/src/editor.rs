@@ -8,8 +8,8 @@ use opendeck_core::edit::{describe, hex_color, parse_hex_color};
 use opendeck_core::host::{context, LogoWrite};
 use opendeck_core::hotkey::{Mod, Modifier, Side};
 use opendeck_core::plugins::{Cmd, Launch};
-use opendeck_core::profile::{Action, KeyCfg, Profile};
-use opendeck_core::{render, Host};
+use opendeck_core::profile::{Action, DiscordControl, KeyCfg, Profile};
+use opendeck_core::{discord, render, Host};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
@@ -71,6 +71,7 @@ enum Kind {
     Hotkey,
     /// A one-key Hotkey for a media key (index into MEDIA_KEYS).
     Media(usize),
+    Discord(DiscordControl),
     PageInd,
     Clock,
     Date,
@@ -83,7 +84,7 @@ enum Kind {
 }
 
 /// Built-in actions as (kind, name, glyph, category).
-const BUILTINS: [(Kind, &str, &str, &str); 17] = [
+const BUILTINS: [(Kind, &str, &str, &str); 20] = [
     (Kind::Url, "Website", "↗", "System"),
     (Kind::App, "Open App", "◰", "System"),
     (Kind::Hotkey, "Hotkey", "⌘", "System"),
@@ -94,6 +95,9 @@ const BUILTINS: [(Kind, &str, &str, &str); 17] = [
     (Kind::Media(3), "Volume Up", "+", "Media"),
     (Kind::Media(4), "Volume Down", "−", "Media"),
     (Kind::Media(5), "Mute", "×", "Media"),
+    (Kind::Discord(DiscordControl::Mute), "Toggle Mute", "🎙", "Discord"),
+    (Kind::Discord(DiscordControl::Deafen), "Toggle Deafen", "🎧", "Discord"),
+    (Kind::Discord(DiscordControl::PushToTalk), "Push to Talk", "🗣", "Discord"),
     (Kind::Page, "Go to Page", "#", "Navigation"),
     (Kind::Next, "Next Page", "→", "Navigation"),
     (Kind::Prev, "Previous Page", "←", "Navigation"),
@@ -113,6 +117,7 @@ impl Kind {
             Action::OpenUrl { .. } => Kind::Url,
             Action::Hotkey { keys } => MEDIA_KEYS.iter().position(|m| m.eq_ignore_ascii_case(keys.trim())).map_or(Kind::Hotkey, Kind::Media),
             Action::OpenApp { .. } => Kind::App,
+            Action::Discord { control, .. } => Kind::Discord(*control),
             Action::PageIndicator => Kind::PageInd,
             Action::Clock => Kind::Clock,
             Action::SwitchProfile { .. } => Kind::Profile,
@@ -126,7 +131,7 @@ impl Kind {
     }
 
     fn has_text(self) -> bool {
-        matches!(self, Kind::Url | Kind::App | Kind::Hotkey | Kind::Run)
+        matches!(self, Kind::Url | Kind::App | Kind::Hotkey | Kind::Discord(_) | Kind::Run)
     }
 
     fn build(self, text: &str, page: usize) -> Action {
@@ -135,6 +140,7 @@ impl Kind {
             Kind::Hotkey => Action::Hotkey { keys: text.into() },
             Kind::App => Action::OpenApp { app: text.into() },
             Kind::Media(i) => Action::Hotkey { keys: MEDIA_KEYS[i].into() },
+            Kind::Discord(control) => Action::Discord { control, keys: text.into() },
             Kind::PageInd => Action::PageIndicator,
             Kind::Clock => Action::Clock,
             Kind::Profile => Action::SwitchProfile { profile: text.into() },
@@ -155,7 +161,7 @@ impl Kind {
 fn action_text(a: &Action) -> String {
     match a {
         Action::OpenUrl { url } => url.clone(),
-        Action::Hotkey { keys } => keys.clone(),
+        Action::Hotkey { keys } | Action::Discord { keys, .. } => keys.clone(),
         Action::Run { command } => command.clone(),
         Action::OpenApp { app } => app.clone(),
         _ => String::new(),
@@ -359,6 +365,8 @@ pub struct Editor {
     /// App picker: what it fills, where it opened, the apps to choose from.
     app_pick: Option<(AppTarget, Point<Pixels>, Vec<opendeck_core::focus::App>)>,
     app_filter: Entity<TextInput>,
+    /// Custom Discord status text.
+    discord_text: Entity<TextInput>,
     /// Key copied with the right-click menu.
     clip: Option<KeyCfg>,
     rec_focus: FocusHandle,
@@ -390,6 +398,8 @@ impl Editor {
         let value = mk(cx, "");
         let hex = mk(cx, "#rrggbb");
         let app_filter = mk(cx, "Search apps");
+        let discord_text = mk(cx, "What Discord shows, e.g. Streaming");
+        discord_text.update(cx, |t, cx| t.set_text(&discord::presence().text, cx));
         let subs = vec![
             cx.observe(&search, |_, _, cx| cx.notify()),
             cx.observe(&filter, |_, _, cx| cx.notify()),
@@ -402,6 +412,9 @@ impl Editor {
             cx.observe(&value, |this, _, cx| this.on_value(cx)),
             cx.observe(&hex, |this, _, cx| this.on_hex(cx)),
             cx.observe(&app_filter, |_, _, cx| cx.notify()),
+            cx.observe(&discord_text, |_, t, cx| {
+                discord::set_presence(discord::Presence { text: t.read(cx).text().to_string(), ..discord::presence() });
+            }),
         ];
         // Start on the first connected deck, if any.
         let dev = host.devices().into_iter().next().unwrap_or_default();
@@ -439,6 +452,7 @@ impl Editor {
             glyphs: HashMap::new(),
             last_edit: Instant::now(),
             last_try: None,
+            discord_text,
             _subs: subs,
             recording: false,
             rec_mods: vec![],
@@ -995,7 +1009,7 @@ impl Editor {
                 label: if matches!(d.kind, Kind::Url | Kind::App | Kind::Media(_) | Kind::PageInd | Kind::Clock | Kind::Date) { String::new() } else { d.name.to_string() },
                 color: old.as_ref().map(|k| k.color).filter(|c| *c != [0, 0, 0]).unwrap_or([32, 36, 48]),
                 icon: None,
-                action: d.kind.build("", target),
+                action: d.kind.build(if let Kind::Discord(c) = d.kind { c.default_keys() } else { "" }, target),
             },
         };
         self.draft.set_key(self.page, key);
@@ -1512,9 +1526,33 @@ impl Editor {
                     .pb_5()
                     .flex_none()
                     .flex()
-                    .child(div().px_3().py(px(6.)).rounded_md().bg(rgb(CHIP)).border_1().border_color(rgb(LINE)).text_xs().text_color(rgb(MUTED)).child(self.remote.clone())),
+                    .items_center()
+                    .gap_4()
+                    .child(div().px_3().py(px(6.)).rounded_md().bg(rgb(CHIP)).border_1().border_color(rgb(LINE)).text_xs().text_color(rgb(MUTED)).child(self.remote.clone()))
+                    .child(div().flex_1())
+                    .child(self.discord_status(cx)),
             )
             .into_any_element()
+    }
+
+    /// What Discord shows under "Playing OpenDeck OS" (Rich Presence).
+    fn discord_status(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let cur = discord::presence();
+        let mut row = div().flex().items_center().gap_2().child(caption(if discord::client_id().is_some() { "Discord status" } else { "Discord status (no client ID set)" }));
+        for (i, st) in discord::Status::ALL.into_iter().enumerate() {
+            let name = match st {
+                discord::Status::Off => "Off",
+                discord::Status::Plain => "Playing only",
+                discord::Status::Profile => "Profile",
+                discord::Status::Page => "Profile · Page",
+                discord::Status::Custom => "Custom",
+            };
+            row = row.child(button(("discord", i), name, cur.status == st).text_xs().on_click(cx.listener(move |_, _, _, cx| {
+                discord::set_presence(discord::Presence { status: st, ..discord::presence() });
+                cx.notify();
+            })));
+        }
+        row.when(cur.status == discord::Status::Custom, |r| r.child(div().w(px(220.)).child(self.discord_text.clone())))
     }
 
     /// What each missing permission is for, with buttons to ask for it.
@@ -1984,7 +2022,7 @@ impl Editor {
         type Row = (DragAction, Option<ImageSource>, &'static str, String);
         type Group = (String, Option<PathBuf>, Option<String>, Vec<Row>);
         let mut groups: Vec<Group> = vec![];
-        for group in ["System", "Media", "Navigation", "Display"] {
+        for group in ["System", "Media", "Discord", "Navigation", "Display"] {
             let rows: Vec<Row> = BUILTINS
                 .iter()
                 .filter(|b| b.3 == group && matches(group, b.1))
@@ -2134,11 +2172,12 @@ impl Editor {
             let hint = match kind {
                 Kind::Url => "URL (https://… or mailto:…)",
                 Kind::Hotkey => "Keys, e.g. cmd+shift+4, ctrl+c, f5, ralt, playpause",
+                Kind::Discord(_) => "Shortcut bound to this in Discord → Settings → Keybinds. To make it work in games, add a keybind there and press this deck key while it records.",
                 Kind::App => "App to open",
                 _ => "Command (runs on this computer)",
             };
             p = p.child(section("Action")).child(caption(hint));
-            if kind == Kind::Hotkey {
+            if matches!(kind, Kind::Hotkey | Kind::Discord(_)) {
                 let rec = if self.recording {
                     div()
                         .id("rec-box")

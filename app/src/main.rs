@@ -53,6 +53,9 @@ fn main() {
     std::thread::spawn(move || hardware::run(h));
     let h = host.clone();
     std::thread::spawn(move || opendeck_core::focus::watch(h));
+    opendeck_core::discord::load(&dir);
+    let h = host.clone();
+    std::thread::spawn(move || opendeck_core::discord::run(h));
 
     Application::new().run(move |cx: &mut App| {
         text_input::bind_keys(cx);

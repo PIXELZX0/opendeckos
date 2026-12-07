@@ -1,7 +1,7 @@
 //! Default key pictures: website favicons, application icons and media-key glyphs.
 //! Used when a key has no picture of its own. Network/app lookups run in the background
 //! and are cached on disk; `Host::auto_icon` asks again once they are done.
-use crate::profile::Action;
+use crate::profile::{Action, DiscordControl};
 use image::DynamicImage;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -52,6 +52,7 @@ pub fn tile(a: &Action) -> Option<(u32, u32)> {
         Action::Run { .. } => (0x3a3f47, 0x15181d),
         Action::Page { .. } | Action::NextPage | Action::PrevPage | Action::PageIndicator => (0x22b8a0, 0x0f7a68),
         Action::SwitchProfile { .. } => (0x4f7bd9, 0x2a4c9c),
+        Action::Discord { .. } => (0x5865f2, 0x3c45c4),
         Action::Clock => (0xf5a524, 0xc96d0a),
         Action::Date => (0xf06b3c, 0xc23d14),
         _ => return None,
@@ -89,6 +90,11 @@ pub fn builtin(a: &Action) -> Option<String> {
         Action::PrevPage => r#"<path d="M40 24H10M21 13L10 24l11 11" fill="none" stroke="white" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>"#.into(),
         Action::PageIndicator => r#"<circle cx="12" cy="24" r="4"/><circle cx="24" cy="24" r="4" opacity=".45"/><circle cx="36" cy="24" r="4" opacity=".45"/>"#.into(),
         Action::SwitchProfile { .. } => format!(r#"<g {S}><rect x="5" y="9" width="22" height="22" rx="4"/><rect x="21" y="17" width="22" height="22" rx="4"/><path d="M30 6l5 3-5 3M12 42l-5-3 5-3"/></g>"#),
+        Action::Discord { control: DiscordControl::Deafen, .. } => format!(r#"<g {S}><path d="M8 32v-6a16 16 0 0 1 32 0v6"/><rect x="6" y="28" width="8" height="13" rx="3"/><rect x="34" y="28" width="8" height="13" rx="3"/></g>"#),
+        Action::Discord { control, .. } => {
+            let waves = if *control == DiscordControl::PushToTalk { "M40 14a10 10 0 0 1 0 12M8 14a10 10 0 0 0 0 12" } else { "" };
+            format!(r#"<g {S}><rect x="18" y="5" width="12" height="22" rx="6"/><path d="M12 21a12 12 0 0 0 24 0M24 33v8M17 42h14{waves}"/></g>"#)
+        }
         Action::Clock => format!(r#"<g {S}><circle cx="24" cy="24" r="17"/><path d="M24 13v11l8 5"/></g>"#),
         Action::Date => format!(r#"<g {S}><rect x="7" y="10" width="34" height="30" rx="4"/><path d="M7 19h34M16 6v8M32 6v8"/></g><rect x="14" y="25" width="6" height="6" rx="1"/>"#),
         _ => return None,

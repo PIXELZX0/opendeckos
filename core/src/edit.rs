@@ -22,6 +22,7 @@ pub fn describe(a: &Action, pages: &[Page]) -> String {
         Action::Date => "Shows the date".into(),
         Action::PageIndicator => "Shows the page number; press for the next page".into(),
         Action::Hotkey { keys } => format!("Hotkey {keys}"),
+        Action::Discord { control, keys } => format!("Discord {control:?} ({keys})"),
         Action::Page { page } => format!("Go to page {}", pages.get(*page).map(|p| p.name.as_str()).unwrap_or("?")),
         Action::NextPage => "Next page".into(),
         Action::PrevPage => "Previous page".into(),

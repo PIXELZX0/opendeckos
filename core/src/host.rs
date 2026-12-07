@@ -474,7 +474,7 @@ impl Host {
             return;
         }
         // Shortcuts stay down while the key is held (push-to-talk, hold-to-scroll...).
-        if let Action::Hotkey { keys } = &action {
+        if let Action::Hotkey { keys } | Action::Discord { keys, .. } = &action {
             if keys.trim().is_empty() {
                 return;
             }

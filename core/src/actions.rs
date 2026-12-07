@@ -17,7 +17,7 @@ pub fn url_allowed(url: &str) -> bool {
 
 pub fn run(action: &Action) -> anyhow::Result<Outcome> {
     match action {
-        Action::OpenUrl { url: s } | Action::Hotkey { keys: s } | Action::Run { command: s } | Action::OpenApp { app: s } if s.trim().is_empty() => Ok(Outcome::Done),
+        Action::OpenUrl { url: s } | Action::Hotkey { keys: s } | Action::Discord { keys: s, .. } | Action::Run { command: s } | Action::OpenApp { app: s } if s.trim().is_empty() => Ok(Outcome::Done),
         Action::OpenApp { app } => {
             open_app(app.trim())?;
             Ok(Outcome::Done)
@@ -39,7 +39,7 @@ pub fn run(action: &Action) -> anyhow::Result<Outcome> {
             c.spawn()?;
             Ok(Outcome::Done)
         }
-        Action::Hotkey { keys } => {
+        Action::Hotkey { keys } | Action::Discord { keys, .. } => {
             crate::hotkey::send(&crate::hotkey::parse(keys).map_err(anyhow::Error::msg)?)?;
             Ok(Outcome::Done)
         }

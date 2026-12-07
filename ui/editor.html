@@ -75,8 +75,8 @@ function side() {
   <label>색상</label><input id="f_color" type="color" value="${hex(k.color)}">
   <label>아이콘 이미지 경로 (선택)</label><input id="f_icon" value="${k.icon || ""}">
   <label>동작</label>
-  <select id="f_type">${[["none","없음"],["open_url","URL 열기"],["open_app","앱 열기"],["hotkey","단축키"],["run","명령 실행"],["page","페이지 이동"],["next_page","다음 페이지"],["prev_page","이전 페이지"],["page_indicator","페이지 표시"],["switch_profile","프로필 전환"],["clock","시계"],["date","날짜"]].concat(a.type === "plugin" ? [["plugin","플러그인: " + a.uuid]] : [])
-    .map(([v, t]) => `<option value="${v}" ${a.type === v ? "selected" : ""}>${t}</option>`).join("")}</select>
+  <select id="f_type">${[["none","없음"],["open_url","URL 열기"],["open_app","앱 열기"],["hotkey","단축키"],["run","명령 실행"],["page","페이지 이동"],["next_page","다음 페이지"],["prev_page","이전 페이지"],["page_indicator","페이지 표시"],["switch_profile","프로필 전환"],["discord:mute","Discord 마이크 끄기/켜기"],["discord:deafen","Discord 헤드셋 끄기/켜기"],["discord:push_to_talk","Discord 눌러서 말하기"],["clock","시계"],["date","날짜"]].concat(a.type === "plugin" ? [["plugin","플러그인: " + a.uuid]] : [])
+    .map(([v, t]) => `<option value="${v}" ${(a.type === "discord" ? "discord:" + a.control : a.type) === v ? "selected" : ""}>${t}</option>`).join("")}</select>
   <div id="f_extra"></div>
   <div class="bar"><button id="apply" class="save">적용</button>${exists ? '<button id="del">삭제</button>' : ""}</div>`;
   const extra = () => {
@@ -85,6 +85,7 @@ function side() {
       : t === "open_app" ? `<label>앱 이름 또는 경로</label><input id="f_v" value="${a.app || ""}">`
       : t === "switch_profile" ? `<label>프로필 이름</label><input id="f_v" value="${a.profile || ""}">`
       : t === "hotkey" ? `<label>예: cmd+shift+4, ctrl+c, f5, ralt, playpause, volumeup, mute</label><input id="f_v" value="${a.keys || ""}"><button id="rec" type="button">● 녹화</button>`
+      : t.startsWith("discord:") ? `<label>Discord 설정 → 단축키에 지정한 키 (기본: cmd/ctrl+shift+m 마이크, +d 헤드셋). 게임 중에도 쓰려면 Discord에서 단축키를 추가하고 녹화 중에 이 덱 키를 누르세요</label><input id="f_v" value="${a.type === "discord" && "discord:" + a.control === t ? a.keys || "" : ""}"><button id="rec" type="button">● 녹화</button>`
       : t === "run" ? `<label>명령 (호스트에서 실행)</label><input id="f_v" value="${(a.command || "").replace(/"/g, "&quot;")}">`
       : t === "page" ? `<label>페이지</label><select id="f_v">${profile.pages.map((p, i) => `<option value="${i}" ${a.page === i ? "selected" : ""}>${p.name}</option>`).join("")}</select>` : "";
   };
@@ -128,7 +129,7 @@ function side() {
   $("apply").onclick = () => {
     const t = $("f_type").value, v = $("f_v")?.value ?? "";
     const action = t === "open_url" ? { type: t, url: v } : t === "hotkey" ? { type: t, keys: v } : t === "open_app" ? { type: t, app: v } : t === "switch_profile" ? { type: t, profile: v }
-      : t === "run" ? { type: t, command: v } : t === "page" ? { type: t, page: +v } : t === "plugin" ? a : { type: ["next_page", "prev_page", "page_indicator", "clock", "date"].includes(t) ? t : "none" };
+      : t.startsWith("discord:") ? { type: "discord", control: t.slice(8), keys: v } : t === "run" ? { type: t, command: v } : t === "page" ? { type: t, page: +v } : t === "plugin" ? a : { type: ["next_page", "prev_page", "page_indicator", "clock", "date"].includes(t) ? t : "none" };
     const nk = { index: sel, label: $("f_label").value, color: rgb($("f_color").value), icon: $("f_icon").value || null, action };
     const keys = profile.pages[page].keys.filter(x => x.index !== sel); keys.push(nk);
     profile.pages[page].keys = keys; draw();

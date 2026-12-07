@@ -18,6 +18,9 @@ pub enum Action {
     PrevPage,
     /// Shows "page / pages"; pressing it goes to the next page.
     PageIndicator,
+    /// Discord voice control: sends the shortcut bound to it in Discord (Settings → Keybinds),
+    /// held while the deck key is down. Record the deck key there to make it work in any app.
+    Discord { control: DiscordControl, #[serde(default)] keys: String },
     /// Show another profile of the same deck, by name.
     SwitchProfile { profile: String },
     /// Display only: the local time.
@@ -31,6 +34,31 @@ pub enum Action {
         settings: serde_json::Value,
     },
     None,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum DiscordControl {
+    Mute,
+    Deafen,
+    PushToTalk,
+}
+
+impl DiscordControl {
+    /// Discord's own shortcut for it (push-to-talk has none, so a key nothing else uses).
+    pub fn default_keys(self) -> &'static str {
+        match self {
+            #[cfg(target_os = "macos")]
+            DiscordControl::Mute => "cmd+shift+m",
+            #[cfg(target_os = "macos")]
+            DiscordControl::Deafen => "cmd+shift+d",
+            #[cfg(not(target_os = "macos"))]
+            DiscordControl::Mute => "ctrl+shift+m",
+            #[cfg(not(target_os = "macos"))]
+            DiscordControl::Deafen => "ctrl+shift+d",
+            DiscordControl::PushToTalk => "f13",
+        }
+    }
 }
 
 fn empty_settings() -> serde_json::Value {
@@ -186,7 +214,7 @@ impl Profile {
                         return Err(format!("key {} links to missing page {}", k.index + 1, page + 1));
                     }
                     // Empty values are allowed (a key just placed and not filled in yet); they do nothing.
-                    Action::Hotkey { keys } if !keys.trim().is_empty() => {
+                    Action::Hotkey { keys } | Action::Discord { keys, .. } if !keys.trim().is_empty() => {
                         crate::hotkey::parse(keys).map_err(|e| format!("key {}: {e}", k.index + 1))?;
                     }
                     Action::OpenUrl { url } if !url.trim().is_empty() && !crate::actions::url_allowed(url) => {
