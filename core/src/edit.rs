@@ -1,5 +1,5 @@
 //! Profile editing operations shared by every editor (GPUI, web). Pure and tested.
-use crate::profile::{Action, KeyCfg, Page, Profile};
+use crate::profile::{Action, DialCfg, KeyCfg, Page, Profile};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Hit {
@@ -9,6 +9,31 @@ pub struct Hit {
     pub title: String,
     pub detail: String,
 }
+
+/// Layout of a physical deck, for one-click setup in the editors.
+pub struct Preset {
+    pub name: &'static str,
+    pub cols: usize,
+    pub rows: usize,
+    pub strip: usize,
+    pub strip_touch: bool,
+    pub dials: usize,
+    pub lcd: bool,
+}
+
+const P: Preset = Preset { name: "", cols: 5, rows: 3, strip: 0, strip_touch: false, dials: 0, lcd: false };
+
+pub const PRESETS: &[Preset] = &[
+    Preset { name: "15 keys (MK.2)", ..P },
+    Preset { name: "Mini", cols: 3, rows: 2, ..P },
+    Preset { name: "XL", cols: 8, rows: 4, ..P },
+    Preset { name: "+", cols: 4, rows: 2, dials: 4, lcd: true, ..P },
+    Preset { name: "+ XL", cols: 9, rows: 4, dials: 6, lcd: true, ..P },
+    Preset { name: "Neo", cols: 4, rows: 2, strip: 2, strip_touch: true, ..P },
+    Preset { name: "Pedal", cols: 3, rows: 1, ..P },
+    Preset { name: "Studio", cols: 16, rows: 2, dials: 2, ..P },
+    Preset { name: "HSV293S", strip: 3, ..P },
+];
 
 /// Human-readable one-liner for an action.
 pub fn describe(a: &Action, pages: &[Page]) -> String {
@@ -24,8 +49,28 @@ pub fn describe(a: &Action, pages: &[Page]) -> String {
 }
 
 impl Profile {
+    /// Change the layout. Key and dial assignments are kept, even if now off-screen.
+    pub fn apply_preset(&mut self, p: &Preset) {
+        (self.cols, self.rows, self.strip, self.strip_touch, self.dials, self.lcd) = (p.cols, p.rows, p.strip, p.strip_touch, p.dials, p.lcd);
+    }
+
+    /// Insert or replace the dial with the same index.
+    pub fn set_dial(&mut self, page: usize, dial: DialCfg) {
+        if let Some(pg) = self.pages.get_mut(page) {
+            pg.dials.retain(|d| d.index != dial.index);
+            pg.dials.push(dial);
+            pg.dials.sort_by_key(|d| d.index);
+        }
+    }
+
+    pub fn remove_dial(&mut self, page: usize, index: usize) {
+        if let Some(pg) = self.pages.get_mut(page) {
+            pg.dials.retain(|d| d.index != index);
+        }
+    }
+
     pub fn add_page(&mut self, name: &str) -> usize {
-        self.pages.push(Page { name: name.into(), keys: vec![] });
+        self.pages.push(Page { name: name.into(), keys: vec![], dials: vec![] });
         self.pages.len() - 1
     }
 
@@ -36,10 +81,10 @@ impl Profile {
         }
         self.pages.remove(idx);
         for pg in &mut self.pages {
-            for k in &mut pg.keys {
-                if let Action::Page { page } = &mut k.action {
+            for a in pg.actions_mut() {
+                if let Action::Page { page } = a {
                     if *page == idx {
-                        k.action = Action::None;
+                        *a = Action::None;
                     } else if *page > idx {
                         *page -= 1;
                     }
@@ -69,8 +114,8 @@ impl Profile {
         let page = self.pages.remove(from);
         self.pages.insert(to, page);
         for pg in &mut self.pages {
-            for k in &mut pg.keys {
-                if let Action::Page { page } = &mut k.action {
+            for a in pg.actions_mut() {
+                if let Action::Page { page } = a {
                     *page = remap(*page);
                 }
             }
@@ -145,9 +190,9 @@ mod tests {
     fn three_pages() -> Profile {
         let mut p = Profile::default();
         p.pages = vec![
-            Page { name: "A".into(), keys: vec![key(0, "to-c", Action::Page { page: 2 }), key(1, "to-b", Action::Page { page: 1 })] },
-            Page { name: "B".into(), keys: vec![key(0, "to-a", Action::Page { page: 0 })] },
-            Page { name: "C".into(), keys: vec![] },
+            Page { name: "A".into(), keys: vec![key(0, "to-c", Action::Page { page: 2 }), key(1, "to-b", Action::Page { page: 1 })], dials: vec![] },
+            Page { name: "B".into(), keys: vec![key(0, "to-a", Action::Page { page: 0 })], dials: vec![] },
+            Page { name: "C".into(), keys: vec![], dials: vec![] },
         ];
         p
     }
@@ -176,6 +221,28 @@ mod tests {
         assert_eq!(p.pages[2].keys[1].action, Action::Page { page: 0 });
         assert!(p.validate().is_ok());
         assert!(!p.move_page(1, 1));
+    }
+
+    #[test]
+    fn page_edits_fix_dial_links() {
+        let mut p = three_pages();
+        let dial = serde_json::json!({"index": 0, "right": {"type": "page", "page": 2}, "left": {"type": "page", "page": 1}});
+        p.pages[0].dials.push(serde_json::from_value(dial).unwrap());
+        assert!(p.remove_page(1));
+        assert_eq!(p.pages[0].dials[0].right, Action::Page { page: 1 });
+        assert_eq!(p.pages[0].dials[0].left, Action::None);
+        assert!(p.validate().is_ok());
+        p.pages[0].dials[0].press = Action::Page { page: 9 };
+        assert!(p.validate().is_err());
+    }
+
+    #[test]
+    fn presets_are_valid() {
+        for preset in PRESETS {
+            let mut p = Profile::default();
+            p.apply_preset(preset);
+            assert!(p.validate().is_ok(), "{}", preset.name);
+        }
     }
 
     #[test]

@@ -16,8 +16,28 @@ pub struct DeviceInfo {
     pub rows: usize,
     /// Key image edge length in pixels.
     pub image_size: u32,
+    /// Rotary dials (Stream Deck +).
+    pub dials: usize,
+    /// Touch strip LCD size in pixels, if the device has one.
+    pub touch: Option<(u32, u32)>,
+    /// Small status screen next to the touch points (Neo).
+    pub screen: Option<(u32, u32)>,
     /// True when the driver has not been verified on real hardware.
     pub experimental: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Input {
+    /// Pressed state of every key.
+    Keys(Vec<bool>),
+    /// Pressed state of every dial.
+    DialPress(Vec<bool>),
+    /// Detents turned per dial since the last report (positive = clockwise).
+    DialTurn(Vec<i8>),
+    /// Short or long touch on the touch strip.
+    Tap { x: u16 },
+    /// Drag across the touch strip.
+    Swipe { from_x: u16, to_x: u16 },
 }
 
 pub trait Deck: Send {
@@ -37,8 +57,16 @@ pub trait Deck: Send {
     fn flush(&mut self) -> Result<()> {
         Ok(())
     }
-    /// Returns the pressed state of every key, or None on timeout.
-    fn read_keys(&mut self, timeout_ms: i32) -> Result<Option<Vec<bool>>>;
+    /// Draw the whole touch strip. Default: no-op for devices without one.
+    fn set_touch_image(&mut self, _img: &RgbImage) -> Result<()> {
+        Ok(())
+    }
+    /// Draw the status screen. Default: no-op.
+    fn set_screen_image(&mut self, _img: &RgbImage) -> Result<()> {
+        Ok(())
+    }
+    /// Returns the next input event, or None on timeout.
+    fn read_input(&mut self, timeout_ms: i32) -> Result<Option<Input>>;
 }
 
 /// Try every known driver for a HID device.

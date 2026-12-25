@@ -1,7 +1,7 @@
 use crate::actions::{self, Outcome};
 use crate::profile::Profile;
 use serde::Serialize;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
 use tokio::sync::broadcast;
 
@@ -19,6 +19,10 @@ pub struct State {
     pub cols: usize,
     pub rows: usize,
     pub strip: usize,
+    pub strip_touch: bool,
+    pub dials: usize,
+    pub lcd: bool,
+    pub knobs: Vec<KeyView>,
     pub page: usize,
     pub page_name: String,
     pub keys: Vec<KeyView>,
@@ -33,6 +37,8 @@ pub struct Host {
     devices: Mutex<Vec<String>>,
     /// Bumped whenever the visible state changes; the hardware loop redraws on change.
     pub version: AtomicU64,
+    /// Remote decks connected right now.
+    pub remotes: AtomicUsize,
     pub changed: broadcast::Sender<()>,
 }
 
@@ -45,6 +51,7 @@ impl Host {
             page: Mutex::new(0),
             devices: Mutex::new(vec![]),
             version: AtomicU64::new(1),
+            remotes: AtomicUsize::new(0),
             changed: broadcast::channel(16).0,
         }
     }
@@ -103,6 +110,12 @@ impl Host {
             cols: p.cols,
             rows: p.rows,
             strip: p.strip,
+            strip_touch: p.strip_touch,
+            dials: p.dials,
+            lcd: p.lcd,
+            knobs: pg
+                .map(|x| x.dials.iter().map(|d| KeyView { index: d.index, label: d.label.clone(), color: d.color }).collect())
+                .unwrap_or_default(),
             page,
             page_name: pg.map(|x| x.name.clone()).unwrap_or_default(),
             keys: pg
@@ -118,17 +131,40 @@ impl Host {
             let p = self.profile.lock().unwrap();
             p.key(self.page(), key).map(|k| k.action.clone())
         };
+        if let Some(action) = action {
+            self.run(&action);
+        }
+    }
+
+    /// Handle a dial push (or a tap on its touch strip segment).
+    pub fn press_dial(&self, dial: usize) {
+        let action = self.profile.lock().unwrap().dial(self.page(), dial).map(|d| d.press.clone());
+        if let Some(action) = action {
+            self.run(&action);
+        }
+    }
+
+    /// Handle a dial rotation; positive `ticks` are clockwise. The action runs once per detent.
+    pub fn turn_dial(&self, dial: usize, ticks: i8) {
+        let action = self.profile.lock().unwrap().dial(self.page(), dial).map(|d| if ticks < 0 { d.left.clone() } else { d.right.clone() });
         let Some(action) = action else { return };
-        match actions::run(&action) {
+        // A fast spin must not spawn an unbounded burst of commands.
+        for _ in 0..ticks.unsigned_abs().min(8) {
+            self.run(&action);
+        }
+    }
+
+    /// Show the next (`delta` 1) or previous (-1) page, wrapping around.
+    pub fn step_page(&self, delta: isize) {
+        let max = self.profile.lock().unwrap().pages.len().max(1) as isize;
+        self.set_page((self.page() as isize + delta).rem_euclid(max) as usize);
+    }
+
+    fn run(&self, action: &crate::profile::Action) {
+        match actions::run(action) {
             Ok(Outcome::SwitchPage(n)) => self.set_page(n),
-            Ok(Outcome::NextPage) => {
-                let max = self.profile.lock().unwrap().pages.len().max(1);
-                self.set_page((self.page() + 1) % max);
-            }
-            Ok(Outcome::PrevPage) => {
-                let max = self.profile.lock().unwrap().pages.len().max(1);
-                self.set_page((self.page() + max - 1) % max);
-            }
+            Ok(Outcome::NextPage) => self.step_page(1),
+            Ok(Outcome::PrevPage) => self.step_page(-1),
             Ok(Outcome::Done) => {}
             Err(e) => eprintln!("action failed: {e:#}"),
         }
@@ -191,6 +227,21 @@ mod tests {
         assert_eq!(h.page(), 0);
         h.set_page(99); // ignored
         assert_eq!(h.page(), 0);
+    }
+    #[test]
+    fn dials() {
+        let mut p = Profile::default();
+        let dial = serde_json::json!({"index": 1, "press": {"type": "page", "page": 1}, "right": {"type": "next_page"}});
+        p.pages[0].dials.push(serde_json::from_value(dial).unwrap());
+        let h = Host::new(p, "t".into());
+        h.turn_dial(1, -1); // left unmapped: no-op
+        h.press_dial(0); // unmapped
+        assert_eq!(h.page(), 0);
+        h.press_dial(1);
+        assert_eq!(h.page(), 1);
+        h.set_page(0);
+        h.turn_dial(1, 1);
+        assert_eq!(h.page(), 1);
     }
     #[test]
     fn token() {

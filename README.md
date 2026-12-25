@@ -19,11 +19,22 @@ Stream Deck 호환 장치(Elgato, Mirabox 등)를 쓰는 오픈소스 컨트롤�
 ## 지원 기기
 | 기기 | 상태 |
 |---|---|
-| Elgato Stream Deck V2 / MK.2 / XL / XL V2 | 구현 (패킷 인코딩 단위 테스트만. 개발자에게 Elgato 기기가 없어 실기기 검증 불가) |
+| Elgato Stream Deck Original / V2 / MK.2 / Module | 구현, **실기기 미검증** (아래 Elgato 전체 동일: 패킷 단위 테스트만) |
+| Elgato Stream Deck Mini / MK.2 / XL / XL V2 | 구현, 실기기 미검증 |
+| Elgato Stream Deck + XL / Studio / Neo / Pedal | 구현, 실기기 미검증 (Studio 다이얼 링 LED는 미지원) |
 | Mirabox HSV293S (`5548:6670`) | **실기기 검증됨** (아래 표). 입력은 눌림 이벤트만 |
 | Mirabox N3 등 그 외 Mirabox/Ajazz | 실험적: USB ID·키 순서 미검증 (`core/src/device/mirabox.rs`의 `MODELS`) |
 | Ulanzi (D200 등) | 미구현 (프로토콜 다름, 드라이버 추가 필요) |
-| Elgato Original(v1)/Mini/Plus/Neo/Pedal | 미구현 |
+| Elgato Stream Deck + (`0fd9:0084`) | 구현, **실기기 미검증** (키 8개, 다이얼 4개, 터치스트립) |
+
+## 기기 배치와 다이얼
+편집기(GPUI 앱 또는 `/editor`)에서 **기기 프리셋**을 고르면 격자·다이얼·LCD가 그 기기에 맞춰집니다. 프리셋을 고르지 않으면 키 번호가 기기와 어긋날 수 있습니다.
+화면에서 버튼은 둥근 사각형, LCD(터치스트립·세로 띠)는 검은 테두리 화면, 다이얼은 원형 노브로 구분됩니다. Neo 터치 포인트는 비워 두면 이전/다음 페이지입니다.
+- 다이얼: 누르기, 왼쪽·오른쪽 돌리기(한 칸마다 1회 실행)에 각각 동작 지정. 라벨·색·아이콘은 위쪽 터치스트립 칸에 표시.
+- 터치스트립: 칸을 탭(길게 누르기 포함)하면 해당 다이얼의 누르기 동작, 좌우로 밀면 페이지 전환.
+- 원격 덱에서는 노브를 끌면 회전, 탭하면 누르기입니다(⟲ ⟳ 버튼도 가능).
+- 원격 덱 화면은 호스트에 연결된 동안에만 표시되고, 데스크톱 앱의 "Remote Deck" 표시도 실제 접속이 있을 때만 나타납니다.
+- 실기기가 없어 검증하지 못했습니다. `opendeckd --test-pattern 0fd9:0084`로 확인 후 알려주세요.
 
 ## Mirabox 연결 확인 절차
 Mirabox는 모델마다 USB ID가 달라 아직 맞추는 단계입니다. 장치를 연결하고 순서대로 실행하세요.
@@ -71,7 +82,7 @@ cargo run -p opendeckos                 # GPUI 데스크톱 앱 (OPENDECK_LAN=1 
 ## 한계 / 다음 단계
 - 키 라벨은 시스템 폰트(맑은 고딕, Apple SD Gothic Neo 등)로 그림. 폰트를 못 찾으면 ASCII 비트맵으로 폴백.
 - 프로필 편집(쓰기)은 보안상 로컬(loopback)에서만 허용. 편집은 셸 명령 정의를 포함하기 때문.
-- 다이얼/터치스트립, 플러그인 등은 [로드맵](docs/ROADMAP.md) 참고.
+- 플러그인 등은 [로드맵](docs/ROADMAP.md) 참고.
 - `app/`(GPUI)은 아직 **컴파일 검증 전**: 이 환경에서 gpui의 하위 의존성 `xattr`가 빌드 실패. macOS/Windows에서 확인 필요. 로드맵: `docs/ROADMAP.md`.
 - `ios/`는 Swift 툴체인이 없는 Linux에서 작성해 **컴파일·실행 검증을 못 함**. Xcode에서 첫 빌드 시 오류가 날 수 있음.
 

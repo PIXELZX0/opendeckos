@@ -3,7 +3,7 @@
 //! EXPERIMENTAL: the protocol follows community reverse-engineering notes and
 //! has not been verified on real hardware by this project. Key numbering,
 //! image orientation and USB IDs differ between models; adjust `MODELS`.
-use super::{Deck, DeviceInfo};
+use super::{Deck, DeviceInfo, Input};
 use anyhow::Result;
 use hidapi::HidDevice;
 use image::{imageops, RgbImage};
@@ -128,6 +128,9 @@ impl MiraboxDeck {
             cols: m.cols,
             rows: m.rows,
             image_size: env_num("OPENDECK_SIZE").unwrap_or(m.image),
+            dials: 0,
+            touch: None,
+            screen: None,
             experimental: true,
         };
         let rotation = env_num("OPENDECK_ROT").map(|r| r as u16).unwrap_or(m.rotation);
@@ -174,11 +177,11 @@ impl Deck for MiraboxDeck {
         self.dev.write(&command(b"STP", &[]))?;
         Ok(())
     }
-    fn read_keys(&mut self, timeout_ms: i32) -> Result<Option<Vec<bool>>> {
+    fn read_input(&mut self, timeout_ms: i32) -> Result<Option<Input>> {
         if self.release_pending {
             self.release_pending = false;
             self.state.iter_mut().for_each(|k| *k = false);
-            return Ok(Some(self.state.clone()));
+            return Ok(Some(Input::Keys(self.state.clone())));
         }
         let mut buf = [0u8; 512];
         let n = self.dev.read_timeout(&mut buf, timeout_ms)?;
@@ -189,7 +192,7 @@ impl Deck for MiraboxDeck {
             let k = logical_for(slot, self.cols, self.rows, self.rtl);
             self.state[k] = true;
             self.release_pending = true;
-            return Ok(Some(self.state.clone()));
+            return Ok(Some(Input::Keys(self.state.clone())));
         }
         Ok(None)
     }

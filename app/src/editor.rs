@@ -1,8 +1,8 @@
-//! Native profile editor: pages, key grid (with side strip), key inspector and global search.
+//! Native profile editor: pages, keys, LCD segments, dials, inspector and global search.
 use crate::text_input::TextInput;
 use gpui::{prelude::*, *};
-use opendeck_core::edit::{describe, hex_color, parse_hex_color};
-use opendeck_core::profile::{Action, KeyCfg, Profile};
+use opendeck_core::edit::{describe, hex_color, parse_hex_color, PRESETS};
+use opendeck_core::profile::{Action, DialCfg, KeyCfg, Profile};
 use opendeck_core::Host;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -81,6 +81,39 @@ fn action_text(a: &Action) -> String {
     }
 }
 
+/// What the inspector is editing: a key position, or one of a dial's three actions.
+#[derive(Clone, Copy, PartialEq)]
+enum Sel {
+    Key(usize),
+    Dial(usize, Slot),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Slot {
+    Press,
+    Left,
+    Right,
+}
+
+const SLOTS: [(Slot, &str); 3] = [(Slot::Press, "Push / LCD tap"), (Slot::Left, "Turn left"), (Slot::Right, "Turn right")];
+
+/// Keys and dials share label, colour, icon and action editing.
+struct Item<'a> {
+    label: &'a mut String,
+    color: &'a mut [u8; 3],
+    icon: &'a mut Option<String>,
+    action: &'a mut Action,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Shape {
+    Button,
+    /// Segment of the side LCD strip.
+    Segment,
+    /// Neo touch point.
+    Touch,
+}
+
 fn luma(c: [u8; 3]) -> f32 {
     0.299 * c[0] as f32 + 0.587 * c[1] as f32 + 0.114 * c[2] as f32
 }
@@ -110,7 +143,8 @@ pub struct Editor {
     base: Profile,
     draft: Profile,
     page: usize,
-    sel: Option<usize>,
+    sel: Option<Sel>,
+    remotes: usize,
     status: Option<(String, bool)>,
     seen: u64,
     remote: String,
@@ -147,6 +181,7 @@ impl Editor {
             draft,
             page: 0,
             sel: None,
+            remotes: 0,
             status: None,
             seen: 0,
             remote,
@@ -165,6 +200,11 @@ impl Editor {
             cx.background_executor().timer(Duration::from_millis(150)).await;
             if this
                 .update(cx, |ed, cx| {
+                    let remotes = ed.host.remotes.load(Ordering::SeqCst);
+                    if remotes != ed.remotes {
+                        ed.remotes = remotes;
+                        cx.notify();
+                    }
                     let now = ed.host.version.load(Ordering::SeqCst);
                     if now != ed.seen {
                         ed.seen = now;
@@ -199,20 +239,47 @@ impl Editor {
         self.draft != self.base
     }
 
-    fn key_mut(&mut self) -> Option<&mut KeyCfg> {
+    /// The selected key or dial, if it has been created.
+    fn item_mut(&mut self) -> Option<Item<'_>> {
         let sel = self.sel?;
-        self.draft.pages.get_mut(self.page)?.keys.iter_mut().find(|k| k.index == sel)
+        let page = self.draft.pages.get_mut(self.page)?;
+        Some(match sel {
+            Sel::Key(i) => {
+                let k = page.keys.iter_mut().find(|k| k.index == i)?;
+                Item { label: &mut k.label, color: &mut k.color, icon: &mut k.icon, action: &mut k.action }
+            }
+            Sel::Dial(i, slot) => {
+                let d = page.dials.iter_mut().find(|d| d.index == i)?;
+                let action = match slot {
+                    Slot::Press => &mut d.press,
+                    Slot::Left => &mut d.left,
+                    Slot::Right => &mut d.right,
+                };
+                Item { label: &mut d.label, color: &mut d.color, icon: &mut d.icon, action }
+            }
+        })
     }
 
-    fn selected(&self) -> Option<&KeyCfg> {
-        self.draft.key(self.page, self.sel?)
+    /// Copy of the selected item: (label, colour, icon, action).
+    fn selected(&self) -> Option<(String, [u8; 3], Option<String>, Action)> {
+        match self.sel? {
+            Sel::Key(i) => self.draft.key(self.page, i).map(|k| (k.label.clone(), k.color, k.icon.clone(), k.action.clone())),
+            Sel::Dial(i, slot) => self.draft.dial(self.page, i).map(|d| {
+                let action = match slot {
+                    Slot::Press => &d.press,
+                    Slot::Left => &d.left,
+                    Slot::Right => &d.right,
+                };
+                (d.label.clone(), d.color, d.icon.clone(), action.clone())
+            }),
+        }
     }
 
     fn sync_inputs(&mut self, cx: &mut Context<Self>) {
         let name = self.draft.pages.get(self.page).map(|p| p.name.clone()).unwrap_or_default();
         self.page_name.update(cx, |i, cx| i.set_text(&name, cx));
         let (label, icon, value, hex) = match self.selected() {
-            Some(k) => (k.label.replace('\n', "\\n"), k.icon.clone().unwrap_or_default(), action_text(&k.action), hex_color(k.color)),
+            Some((label, color, icon, action)) => (label.replace('\n', "\\n"), icon.unwrap_or_default(), action_text(&action), hex_color(color)),
             None => Default::default(),
         };
         self.label.update(cx, |i, cx| i.set_text(&label, cx));
@@ -228,9 +295,9 @@ impl Editor {
         cx.notify();
     }
 
-    fn select_key(&mut self, page: usize, key: Option<usize>, cx: &mut Context<Self>) {
+    fn select_item(&mut self, page: usize, sel: Option<Sel>, cx: &mut Context<Self>) {
         self.page = page.min(self.draft.pages.len().saturating_sub(1));
-        self.sel = key;
+        self.sel = sel;
         self.sync_inputs(cx);
         cx.notify();
     }
@@ -249,9 +316,9 @@ impl Editor {
 
     fn on_label(&mut self, cx: &mut Context<Self>) {
         let t = self.label.read(cx).text().replace("\\n", "\n");
-        if let Some(k) = self.key_mut() {
-            if k.label != t {
-                k.label = t;
+        if let Some(it) = self.item_mut() {
+            if *it.label != t {
+                *it.label = t;
                 cx.notify();
             }
         }
@@ -260,9 +327,9 @@ impl Editor {
     fn on_icon(&mut self, cx: &mut Context<Self>) {
         let t = self.icon.read(cx).text().trim().to_string();
         let v = if t.is_empty() { None } else { Some(t) };
-        if let Some(k) = self.key_mut() {
-            if k.icon != v {
-                k.icon = v;
+        if let Some(it) = self.item_mut() {
+            if *it.icon != v {
+                *it.icon = v;
                 cx.notify();
             }
         }
@@ -270,10 +337,10 @@ impl Editor {
 
     fn on_value(&mut self, cx: &mut Context<Self>) {
         let t = self.value.read(cx).text().to_string();
-        if let Some(k) = self.key_mut() {
-            let kind = Kind::of(&k.action);
-            if kind.has_text() && action_text(&k.action) != t {
-                k.action = kind.build(&t, 0);
+        if let Some(it) = self.item_mut() {
+            let kind = Kind::of(it.action);
+            if kind.has_text() && action_text(it.action) != t {
+                *it.action = kind.build(&t, 0);
                 cx.notify();
             }
         }
@@ -281,9 +348,9 @@ impl Editor {
 
     fn on_hex(&mut self, cx: &mut Context<Self>) {
         let Some(c) = parse_hex_color(self.hex.read(cx).text()) else { return };
-        if let Some(k) = self.key_mut() {
-            if k.color != c {
-                k.color = c;
+        if let Some(it) = self.item_mut() {
+            if *it.color != c {
+                *it.color = c;
                 cx.notify();
             }
         }
@@ -291,46 +358,72 @@ impl Editor {
 
     // ---- commands --------------------------------------------------------------------------
 
-    fn create_key(&mut self, cx: &mut Context<Self>) {
-        if let Some(i) = self.sel {
-            let key = KeyCfg { index: i, label: String::new(), color: [32, 36, 48], icon: None, action: Action::None };
-            self.draft.set_key(self.page, key);
-            self.sync_inputs(cx);
-            cx.notify();
+    fn create_item(&mut self, cx: &mut Context<Self>) {
+        let (label, color) = (String::new(), [32, 36, 48]);
+        match self.sel {
+            Some(Sel::Key(index)) => self.draft.set_key(self.page, KeyCfg { index, label, color, icon: None, action: Action::None }),
+            Some(Sel::Dial(index, _)) => self.draft.set_dial(
+                self.page,
+                DialCfg { index, label, color, icon: None, press: Action::None, left: Action::None, right: Action::None },
+            ),
+            None => return,
         }
+        self.sync_inputs(cx);
+        cx.notify();
     }
 
-    fn delete_key(&mut self, cx: &mut Context<Self>) {
-        if let Some(i) = self.sel {
-            self.draft.remove_key(self.page, i);
-            self.sync_inputs(cx);
-            cx.notify();
+    fn delete_item(&mut self, cx: &mut Context<Self>) {
+        match self.sel {
+            Some(Sel::Key(i)) => self.draft.remove_key(self.page, i),
+            Some(Sel::Dial(i, _)) => self.draft.remove_dial(self.page, i),
+            None => return,
         }
+        self.sync_inputs(cx);
+        cx.notify();
     }
 
     fn set_kind(&mut self, kind: Kind, cx: &mut Context<Self>) {
         let text = self.value.read(cx).text().to_string();
         let target = (self.page + 1) % self.draft.pages.len().max(1);
-        if let Some(k) = self.key_mut() {
-            let keep_page = if let Action::Page { page } = k.action { page } else { target };
-            k.action = kind.build(&text, keep_page);
+        if let Some(it) = self.item_mut() {
+            let keep_page = if let Action::Page { page } = *it.action { page } else { target };
+            *it.action = kind.build(&text, keep_page);
         }
         cx.notify();
     }
 
     fn set_color(&mut self, c: [u8; 3], cx: &mut Context<Self>) {
-        if let Some(k) = self.key_mut() {
-            k.color = c;
+        if let Some(it) = self.item_mut() {
+            *it.color = c;
         }
         self.hex.update(cx, |i, cx| i.set_text(&hex_color(c), cx));
         cx.notify();
     }
 
     fn set_target_page(&mut self, p: usize, cx: &mut Context<Self>) {
-        if let Some(k) = self.key_mut() {
-            k.action = Action::Page { page: p };
+        if let Some(it) = self.item_mut() {
+            *it.action = Action::Page { page: p };
         }
         cx.notify();
+    }
+
+    /// Drop a selection that the current layout no longer shows.
+    fn trim_selection(&mut self, cx: &mut Context<Self>) {
+        let gone = match self.sel {
+            Some(Sel::Key(i)) => i >= self.draft.slots(),
+            Some(Sel::Dial(i, _)) => i >= self.draft.dials,
+            None => false,
+        };
+        if gone {
+            self.sel = None;
+            self.sync_inputs(cx);
+        }
+        cx.notify();
+    }
+
+    fn set_preset(&mut self, n: usize, cx: &mut Context<Self>) {
+        self.draft.apply_preset(&PRESETS[n]);
+        self.trim_selection(cx);
     }
 
     fn add_page(&mut self, cx: &mut Context<Self>) {
@@ -358,15 +451,8 @@ impl Editor {
     }
 
     fn change_strip(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let n = (self.draft.strip as isize + delta).clamp(0, 8) as usize;
-        self.draft.strip = n;
-        if let Some(s) = self.sel {
-            if s >= self.draft.slots() {
-                self.sel = None;
-                self.sync_inputs(cx);
-            }
-        }
-        cx.notify();
+        self.draft.strip = (self.draft.strip as isize + delta).clamp(0, 8) as usize;
+        self.trim_selection(cx);
     }
 
     fn save(&mut self, cx: &mut Context<Self>) {
@@ -392,14 +478,19 @@ impl Editor {
 
     // ---- rendering -------------------------------------------------------------------------
 
-    fn key_cell(&self, i: usize, cx: &mut Context<Self>) -> impl IntoElement {
+    fn key_cell(&self, i: usize, shape: Shape, cx: &mut Context<Self>) -> impl IntoElement {
         let key = self.draft.key(self.page, i);
-        let selected = self.sel == Some(i);
+        let selected = self.sel == Some(Sel::Key(i));
         let page = self.page;
+        let (w, h) = match shape {
+            Shape::Button => (CELL, CELL),
+            Shape::Segment => (CELL, 54.),
+            Shape::Touch => (46., 46.),
+        };
         let mut d = div()
             .id(("cell", i))
-            .size(px(CELL))
-            .rounded_lg()
+            .w(px(w))
+            .h(px(h))
             .flex()
             .items_center()
             .justify_center()
@@ -408,16 +499,59 @@ impl Editor {
             .overflow_hidden()
             .cursor_pointer()
             .border_2()
-            .border_color(if selected { rgb(0xffffff) } else { rgba(0x00000000) })
-            .on_click(cx.listener(move |this, _, _, cx| this.select_key(page, Some(i), cx)));
-        d = match key {
+            .border_color(if selected { rgb(0xffffff) } else if shape == Shape::Button { rgba(0x00000000) } else { rgb(0x3a4154) })
+            .on_click(cx.listener(move |this, _, _, cx| this.select_item(page, Some(Sel::Key(i)), cx)));
+        d = match shape {
+            Shape::Button => d.rounded_lg(),
+            Shape::Segment => d.rounded_sm(),
+            Shape::Touch => d.rounded_full(),
+        };
+        match key {
             Some(k) => d
                 .bg(rgb(rgb_of(k.color)))
                 .text_color(if luma(k.color) > 140.0 { rgb(0x000000) } else { rgb(0xffffff) })
                 .child(k.label.replace('\n', " ")),
-            None => d.bg(rgb(0x11141a)).text_color(rgb(MUTED)).child("+"),
-        };
-        d
+            None => d.bg(rgb(if shape == Shape::Button { 0x11141a } else { 0x000000 })).text_color(rgb(MUTED)).child("+"),
+        }
+    }
+
+    /// One dial as an LCD segment (`knob` false) or as the round knob itself.
+    fn dial_cell(&self, i: usize, knob: bool, width: f32, cx: &mut Context<Self>) -> impl IntoElement {
+        let dial = self.draft.dial(self.page, i);
+        let selected = matches!(self.sel, Some(Sel::Dial(d, _)) if d == i);
+        let page = self.page;
+        let color = dial.map(|d| d.color);
+        let label = dial.map(|d| d.label.replace('\n', " ")).unwrap_or_default();
+        let d = div()
+            .id((if knob { "knob" } else { "lcd" }, i))
+            .flex()
+            .items_center()
+            .justify_center()
+            .overflow_hidden()
+            .cursor_pointer()
+            .text_xs()
+            .text_color(rgb(if color.is_some_and(|c| luma(c) > 140.0) { 0x000000 } else { 0xffffff }))
+            .bg(rgb(color.map(rgb_of).unwrap_or(if knob { CARD } else { 0x000000 })))
+            .on_click(cx.listener(move |this, _, _, cx| this.select_item(page, Some(Sel::Dial(i, Slot::Press)), cx)));
+        if knob {
+            let size = width.min(64.);
+            div().w(px(width)).flex().justify_center().child(
+                d.size(px(size))
+                    .rounded_full()
+                    .border_4()
+                    .border_color(rgb(if selected { 0xffffff } else { 0x3a4154 }))
+                    .child(format!("D{}", i + 1)),
+            )
+        } else {
+            div().child(
+                d.w(px(width))
+                    .h(px(52.))
+                    .rounded_sm()
+                    .border_2()
+                    .border_color(rgb(if selected { 0xffffff } else { 0x232a38 }))
+                    .child(if label.is_empty() { format!("LCD {}", i + 1) } else { label }),
+            )
+        }
     }
 
     fn left_column(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -451,7 +585,7 @@ impl Editor {
                         .cursor_pointer()
                         .hover(|s| s.bg(rgb(0x1d2330)))
                         .on_click(cx.listener(move |this, _, _, cx| match key {
-                            Some(k) => this.select_key(page, Some(k), cx),
+                            Some(k) => this.select_item(page, Some(Sel::Key(k)), cx),
                             None => this.select_page(page, cx),
                         }))
                         .child(div().text_sm().child(h.title))
@@ -500,18 +634,50 @@ impl Editor {
 
     fn center(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let (cols, rows, strip) = (self.draft.cols, self.draft.rows, self.draft.strip);
+        let (touch, dials, lcd) = (self.draft.strip_touch, self.draft.dials, self.draft.lcd);
         let grid_keys = cols * rows;
         let mut grid = div().flex().flex_col().gap_2();
         for r in 0..rows {
             let mut row = div().flex().gap_2();
             for c in 0..cols {
-                row = row.child(self.key_cell(r * cols + c, cx));
+                row = row.child(self.key_cell(r * cols + c, Shape::Button, cx));
             }
             grid = grid.child(row);
         }
-        let mut strip_col = div().flex().flex_col().gap_2().ml_4().pl_4().border_l_1().border_color(rgb(LINE));
-        for n in 0..strip {
-            strip_col = strip_col.child(self.key_cell(grid_keys + n, cx));
+        let grid_width = cols as f32 * (CELL + 8.) - 8.;
+        if touch && strip > 0 {
+            let mut points = div().flex().justify_between().w(px(grid_width));
+            for n in 0..strip {
+                points = points.child(self.key_cell(grid_keys + n, Shape::Touch, cx));
+            }
+            grid = grid.child(points);
+        }
+        if dials > 0 {
+            let width = grid_width / dials as f32 - 4.;
+            if lcd {
+                let mut screen = div().flex().gap_1().p_1().rounded_md().bg(rgb(0x000000)).border_2().border_color(rgb(0x3a4154));
+                for i in 0..dials {
+                    screen = screen.child(self.dial_cell(i, false, width - 4., cx));
+                }
+                grid = grid.child(screen);
+            }
+            let mut knobs = div().flex().gap_1();
+            for i in 0..dials {
+                knobs = knobs.child(self.dial_cell(i, true, width, cx));
+            }
+            grid = grid.child(knobs);
+        }
+        let side = strip > 0 && !touch;
+        let mut strip_col = div().flex().flex_col().gap_2().ml_4().p_2().rounded_md().bg(rgb(0x000000)).border_2().border_color(rgb(0x3a4154));
+        if side {
+            for n in 0..strip {
+                strip_col = strip_col.child(self.key_cell(grid_keys + n, Shape::Segment, cx));
+            }
+        }
+        let mut presets = div().flex().flex_wrap().items_center().gap_2().child(div().text_sm().text_color(rgb(MUTED)).child("Device"));
+        for (n, p) in PRESETS.iter().enumerate() {
+            let active = (p.cols, p.rows, p.strip, p.strip_touch, p.dials, p.lcd) == (cols, rows, strip, touch, dials, lcd);
+            presets = presets.child(button(("preset", n), p.name, active).on_click(cx.listener(move |this, _, _, cx| this.set_preset(n, cx))));
         }
         div()
             .id("center")
@@ -521,7 +687,7 @@ impl Editor {
             .flex()
             .flex_col()
             .gap_4()
-            .overflow_y_scroll()
+            .overflow_scroll()
             .child(
                 div()
                     .flex()
@@ -530,7 +696,8 @@ impl Editor {
                     .child(div().text_sm().text_color(rgb(MUTED)).child("Page name"))
                     .child(div().w(px(260.)).child(self.page_name.clone())),
             )
-            .child(div().flex().child(grid).when(strip > 0, |d| d.child(strip_col)))
+            .child(presets)
+            .child(div().flex().items_start().child(grid).when(side, |d| d.child(strip_col)))
             .child(
                 div()
                     .flex()
@@ -538,10 +705,9 @@ impl Editor {
                     .gap_3()
                     .text_sm()
                     .text_color(rgb(MUTED))
-                    .child(format!("Side strip keys: {}", strip))
+                    .child(format!("{}: {}", if touch { "Touch points" } else { "Side LCD keys" }, strip))
                     .child(button("strip-", "−", false).on_click(cx.listener(|this, _, _, cx| this.change_strip(-1, cx))))
-                    .child(button("strip+", "+", false).on_click(cx.listener(|this, _, _, cx| this.change_strip(1, cx))))
-                    .child("(Mirabox HSV293S: 3)"),
+                    .child(button("strip+", "+", false).on_click(cx.listener(|this, _, _, cx| this.change_strip(1, cx)))),
             )
     }
 
@@ -564,16 +730,33 @@ impl Editor {
             return panel.child(div().text_sm().text_color(rgb(MUTED)).child("Select a key to edit it, or search to jump to one."));
         };
         let grid_keys = self.draft.cols * self.draft.rows;
-        let title = if sel >= grid_keys { format!("Strip key {}", sel - grid_keys + 1) } else { format!("Key {}", sel + 1) };
+        let title = match sel {
+            Sel::Dial(i, _) => format!("Dial {}", i + 1),
+            Sel::Key(i) if i < grid_keys => format!("Button {}", i + 1),
+            Sel::Key(i) if self.draft.strip_touch => format!("Touch point {}", i - grid_keys + 1),
+            Sel::Key(i) => format!("LCD key {}", i - grid_keys + 1),
+        };
         panel = panel.child(div().text_lg().child(title));
 
-        let Some(key) = self.selected().cloned() else {
+        let Some((_, color, _, action)) = self.selected() else {
             return panel
-                .child(div().text_sm().text_color(rgb(MUTED)).child("This key is empty."))
-                .child(button("create", "+ Create key", true).on_click(cx.listener(|this, _, _, cx| this.create_key(cx))));
+                .child(div().text_sm().text_color(rgb(MUTED)).child("This position is empty."))
+                .child(button("create", "+ Create", true).on_click(cx.listener(|this, _, _, cx| this.create_item(cx))));
         };
 
         let caption = |t: &str| div().text_xs().text_color(rgb(MUTED)).child(t.to_string());
+        if let Sel::Dial(i, current) = sel {
+            let page = self.page;
+            let mut slots = div().flex().flex_wrap().gap_2();
+            for (n, (slot, name)) in SLOTS.iter().enumerate() {
+                let slot = *slot;
+                slots = slots.child(
+                    button(("slot", n), *name, slot == current)
+                        .on_click(cx.listener(move |this, _, _, cx| this.select_item(page, Some(Sel::Dial(i, slot)), cx))),
+                );
+            }
+            panel = panel.child(caption("GESTURE")).child(slots);
+        }
         panel = panel.child(caption("LABEL")).child(self.label.clone()).child(caption("COLOR"));
 
         let mut sw = div().flex().flex_wrap().gap_2();
@@ -586,14 +769,14 @@ impl Editor {
                     .rounded_md()
                     .bg(rgb(*c))
                     .border_2()
-                    .border_color(if key.color == col { rgb(0xffffff) } else { rgb(LINE) })
+                    .border_color(if color == col { rgb(0xffffff) } else { rgb(LINE) })
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| this.set_color(col, cx))),
             );
         }
         panel = panel.child(sw).child(self.hex.clone()).child(caption("ICON IMAGE")).child(self.icon.clone()).child(caption("ACTION"));
 
-        let kind = Kind::of(&key.action);
+        let kind = Kind::of(&action);
         let mut chips = div().flex().flex_wrap().gap_2();
         for (n, (k, name)) in KINDS.iter().enumerate() {
             let k = *k;
@@ -609,7 +792,7 @@ impl Editor {
             };
             panel = panel.child(caption(hint)).child(self.value.clone());
         }
-        if let Action::Page { page: target } = key.action {
+        if let Action::Page { page: target } = action {
             let mut pg = div().flex().flex_wrap().gap_2();
             for (i, p) in self.draft.pages.iter().enumerate() {
                 pg = pg.child(button(("target", i), p.name.clone(), i == target).on_click(cx.listener(move |this, _, _, cx| this.set_target_page(i, cx))));
@@ -617,8 +800,8 @@ impl Editor {
             panel = panel.child(pg);
         }
         panel
-            .child(div().text_xs().text_color(rgb(MUTED)).child(describe(&key.action, &self.draft.pages)))
-            .child(button("del-key", "Delete key", false).text_color(rgb(DANGER)).on_click(cx.listener(|this, _, _, cx| this.delete_key(cx))))
+            .child(div().text_xs().text_color(rgb(MUTED)).child(describe(&action, &self.draft.pages)))
+            .child(button("del-item", "Delete", false).text_color(rgb(DANGER)).on_click(cx.listener(|this, _, _, cx| this.delete_item(cx))))
     }
 }
 
@@ -626,7 +809,14 @@ impl Render for Editor {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let dirty = self.dirty();
         let state = self.host.state();
-        let devices = if state.devices.is_empty() { "No deck connected".to_string() } else { state.devices.join(", ") };
+        // Remote decks are listed only while one is really connected.
+        let mut connected = state.devices.clone();
+        match self.host.remotes.load(Ordering::SeqCst) {
+            0 => {}
+            1 => connected.push("Remote Deck".into()),
+            n => connected.push(format!("Remote Deck ×{n}")),
+        }
+        let devices = if connected.is_empty() { "No deck connected".to_string() } else { connected.join(", ") };
         let status = self.status.clone();
 
         let header = div()

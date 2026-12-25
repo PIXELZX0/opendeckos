@@ -8,7 +8,8 @@
 | 항목 | 상태 |
 |---|---|
 | Rust 코어 (프로필, 액션 엔진, 호스트, 핫플러그 하드웨어 루프) | ✅ 테스트 통과 |
-| Elgato Stream Deck V2 / MK.2 / XL / XL V2 드라이버 | 🟡 패킷 단위 테스트만 |
+| Elgato 드라이버 (Original, V2, MK.2, Mini, XL, +, + XL, Neo, Pedal, Studio) | 🟡 패킷 단위 테스트만 |
+| 버튼·LCD·다이얼 구분 표시 (GPUI 편집기, 웹 편집기, 웹 원격 덱), 접속 중일 때만 Remote Deck 표시 | 🟡 실기기·폰 미검증 |
 | Mirabox HSV293S 드라이버 | ✅ 실기기 검증 (표시·입력·페이지 전환). 오른쪽 세로 띠(보조 화면, 슬롯 15~17 버튼)는 미지원 |
 | Mirabox N3 등 다른 모델 | 🟡 실험적 (기기 없음, 커뮤니티 정보 기반) |
 | 기기 진단 도구 (`opendeckd --list-hid / --probe / --test-pattern`) | ✅ |
@@ -24,19 +25,33 @@
 
 **Phase 1 종료 조건**: macOS·Windows에서 GPUI 앱 빌드/실행. (Mirabox 실기기 검증은 Linux에서 완료. 남은 것: 세로 띠 보조 화면, 밝기/절전 동작 확인)
 
-## Phase 2 — iOS / iPadOS 클라이언트
-- 🟡 SwiftUI 원격 덱 (`ios/`) 작성됨, Xcode 빌드 미검증
-- ⬜ Bonjour/mDNS로 호스트 자동 발견 (주소 수동 입력 제거)
-- ⬜ QR 코드로 주소+토큰 페어링
-- ⬜ TLS(wss) + 인증서 고정, 토큰 회전
-- ⬜ iPad 가로 화면 레이아웃·여러 페이지 스와이프, 위젯/Shortcuts 연동
-- ⬜ TestFlight 배포
+## Phase 2 — 모바일 앱 (iOS / iPadOS / Android) — 계획
+현재 상태: 폰 브라우저에서 웹 원격 덱(`http://<PC>:7878`)을 바로 쓸 수 있다. `ios/`에는 키 격자만 있는 SwiftUI 초안이 있고(빌드 미검증), Android 앱은 없다.
+
+**원칙**: 앱은 원격 덱일 뿐이며 동작 정의는 호스트에만 둔다. 프로토콜은 웹 원격 덱과 동일하다.
+- 호스트 → 앱 `state`: `cols, rows, strip, strip_touch, dials, lcd, page, page_name, keys[], knobs[], devices[]`
+- 앱 → 호스트: `{"type":"press","key":n}`, `{"type":"dial","dial":n}`, `{"type":"dial","dial":n,"turn":±k}`, `{"type":"page","delta":±1}`
+- 화면: 버튼(둥근 사각형), LCD(검은 화면, 탭·스와이프), 다이얼(원형 노브, 드래그 회전·탭 누르기)
+- 덱 화면은 **연결된 동안에만** 표시하고, 끊기면 연결 화면으로 돌아가 자동 재시도
+
+| 단계 | 내용 | 완료 기준 |
+|---|---|---|
+| M1 iOS | ⬜ 기존 SwiftUI 초안에 LCD·다이얼·세로 띠 추가, 연결 중에만 덱 표시 | macOS의 Xcode에서 빌드, 단위 테스트, 실기기 접속 |
+| M2 Android | ⬜ `android/`에 Kotlin + Jetpack Compose 앱 (OkHttp WebSocket, 진동, 화면 켜짐 유지) | 디버그 APK 빌드, 실기기 접속 |
+| M3 페어링 | ⬜ QR 코드(주소+토큰), mDNS 자동 발견, 토큰은 Keychain/Keystore 저장 | 주소 입력 없이 연결 |
+| M4 보안 | ⬜ TLS(wss) + 인증서 고정, 토큰 회전 | 평문 접속 거부 |
+| M5 배포 | ⬜ TestFlight, Play 내부 테스트 | 설치 링크 |
+
+**빌드 환경**: iOS는 macOS + Xcode 15 이상이 필요(현재 Linux 개발 기기에서는 불가). Android는 Orange Pi에 SDK와 aapt2(qemu) 설정이 있어 빌드 가능할 것으로 보이나 이 프로젝트로는 확인 전.
+**열린 결정**: Android를 네이티브(Compose)로 할지, 웹 원격 덱을 감싼 WebView로 시작할지. WebView가 빠르지만 QR·mDNS·Keystore는 네이티브 코드가 필요하다.
+
+- ⬜ (이후) iPad 가로 레이아웃, 위젯/Shortcuts 연동
 
 ## Phase 3 — 기기 확장
 - ⬜ Mirabox 외 모델(N3/N4/HSV293S 등) 추가, 모델별 키 순서·이미지 방향 테이블
 - ⬜ Elgato는 실기기 보유자 피드백으로 검증 (직접 테스트 불가)
 - ⬜ Ulanzi D200 등 (프로토콜 분석부터)
-- ⬜ Elgato Original(v1, BMP), Mini, Pedal, Neo, Plus (다이얼·터치 스트립)
+- ⬜ Elgato Studio 다이얼 링 LED, + XL 실기기 방향 확인
 - ⬜ 기기 정의를 `devices.json`으로 외부화 (코드 수정 없이 모델 추가)
 
 ## Phase 4 — 사용성

@@ -10,7 +10,7 @@ fn arg_val(args: &[String], name: &str) -> Option<String> {
 mod tools {
     use anyhow::{bail, Context, Result};
     use opendeck_core::device;
-    use opendeck_core::profile::{Action, KeyCfg};
+    use opendeck_core::profile::{Action, DialCfg, KeyCfg};
     use opendeck_core::render;
 
     fn parse_id(s: &str) -> Result<(u16, u16)> {
@@ -49,8 +49,10 @@ mod tools {
     /// Print raw input reports so the key->byte mapping can be verified.
     pub fn probe(id: &str) -> Result<()> {
         let dev = open_raw(id)?;
-        // Some models only report keys after the wake command.
-        let _ = dev.write(&device::mirabox::command(b"DIS", &[]));
+        // Some Mirabox models only report keys after the wake command.
+        if parse_id(id)?.0 != device::elgato::VID {
+            let _ = dev.write(&device::mirabox::command(b"DIS", &[]));
+        }
         println!("Press keys on the device (Ctrl+C to quit). Raw input reports:");
         let mut buf = [0u8; 512];
         loop {
@@ -99,6 +101,13 @@ mod tools {
             let c = [[200, 60, 60], [60, 160, 60], [60, 90, 200], [180, 140, 40]][i % 4];
             let cfg = KeyCfg { index: i, label: format!("{}", i + 1), color: c, icon: None, action: Action::None };
             deck.set_key_image(i, &render::render_key(Some(&cfg), size))?;
+        }
+        if let Some((w, h)) = deck.info().touch {
+            let dials: Vec<_> = (0..deck.info().dials)
+                .map(|i| DialCfg { index: i, label: format!("D{}", i + 1), color: [[200, 60, 60], [60, 160, 60], [60, 90, 200], [180, 140, 40]][i % 4], icon: None, press: Action::None, left: Action::None, right: Action::None })
+                .collect();
+            deck.set_touch_image(&render::render_touch(&dials.iter().map(Some).collect::<Vec<_>>(), w, h))?;
+            println!("Touch strip should read D1..D{} left-to-right.", dials.len());
         }
         deck.flush()?;
         println!("Done. Keys should read 1..{n} left-to-right, top-to-bottom, upright. Report what you see.");

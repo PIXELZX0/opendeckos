@@ -21,19 +21,34 @@
   form { display:grid; gap:10px; width:min(100%,360px); }
   input,button.go { padding:12px; border-radius:10px; border:1px solid #2a3040; background:#161a22; color:var(--fg); font:inherit; }
   button.go { background:#2f6df0; border:0; font-weight:600; }
+  #deck { width:min(100%, 880px); display:grid; gap:18px; }
+  #grid { width:100% !important; }
+  /* LCD: glassy dark-framed screens, as opposed to the chunky keys. */
+  .lcd { background:#000; border:2px solid #3a4154; border-radius:8px; padding:4px; box-shadow:inset 0 0 12px #000; }
+  .seg { border:0; border-radius:4px; color:#fff; font:500 clamp(11px,2.2vw,17px) system-ui; background:#05070a; word-break:break-word; }
+  #lcd { display:grid; grid-auto-flow:column; grid-auto-columns:1fr; gap:2px; height:64px; touch-action:none; }
+  .key.seg { aspect-ratio:1.6; align-self:center; border:2px solid #3a4154; border-radius:6px; }
+  .key.touch { aspect-ratio:1; width:52%; place-self:center; border-radius:50%; border:2px solid #3a4154; font-size:11px; }
+  /* Dials: round knobs with a pointer and turn buttons. */
+  #dials { display:grid; grid-auto-flow:column; grid-auto-columns:1fr; gap:10px; }
+  .dial { display:grid; justify-items:center; gap:6px; font-size:12px; color:var(--mut); }
+  .knob { width:min(100%,84px); aspect-ratio:1; border-radius:50%; border:6px solid #2a3040; background:#161a22; position:relative; touch-action:none; cursor:grab; }
+  .knob::after { content:""; position:absolute; top:6%; left:calc(50% - 2px); width:4px; height:20%; border-radius:2px; background:#fff; }
+  .turn { display:flex; gap:6px; }
+  .turn button { width:34px; height:30px; border-radius:8px; border:1px solid #2a3040; background:#161a22; color:var(--fg); }
   [hidden] { display:none !important; }
 </style>
 </head>
 <body>
 <header><span id="status">연결 안 됨</span><span id="info"></span></header>
 <main>
-  <form id="connect" hidden>
+  <form id="connect">
     <h2 style="margin:0">OpenDeckOS 호스트에 연결</h2>
     <input id="host" placeholder="주소 예: 192.168.0.10:7878" autocapitalize="off" autocorrect="off">
     <input id="token" placeholder="페어링 토큰" autocapitalize="off" autocorrect="off">
     <button class="go">연결</button>
   </form>
-  <div id="grid" hidden></div>
+  <div id="deck" hidden><div id="grid"></div><div id="lcd" class="lcd"></div><div id="dials"></div></div>
 </main>
 <script>
 const $ = id => document.getElementById(id);
@@ -49,49 +64,111 @@ async function defaults() {
   return { host, token };
 }
 
+// The deck is shown only while the host connection is live.
+function show(connected) {
+  $("deck").hidden = !connected;
+  $("connect").hidden = connected;
+  $("status").className = connected ? "on" : "";
+  $("status").textContent = connected ? "연결됨" : "연결 안 됨";
+  if (!connected) $("info").textContent = "";
+}
+
 function connect(host, token) {
   clearTimeout(retry);
-  ws?.close();
+  if (ws) { ws.onclose = ws.onmessage = null; ws.close(); }
+  show(false);
   localStorage.host = host; localStorage.token = token;
   ws = new WebSocket(`ws://${host}/ws?token=${encodeURIComponent(token)}`);
-  ws.onopen = () => { $("status").className = "on"; $("status").textContent = "연결됨"; $("connect").hidden = true; };
   ws.onmessage = e => render(JSON.parse(e.data));
-  ws.onclose = () => {
-    $("status").className = ""; $("status").textContent = "연결 안 됨";
-    retry = setTimeout(() => connect(host, token), 2000);
-  };
+  ws.onclose = () => { show(false); retry = setTimeout(() => connect(host, token), 2000); };
 }
+
+const send = msg => { if (ws?.readyState === 1) { navigator.vibrate?.(10); ws.send(JSON.stringify(msg)); } };
+const el = (tag, cls, text = "") => { const e = document.createElement(tag); e.className = cls; e.textContent = text; return e; };
+const paint = (e, k) => { if (k) e.style.background = `rgb(${k.color.join(",")})`; };
 
 function render(s) {
   if (s.type !== "state") return;
+  show(true);
   const g = $("grid");
-  g.hidden = false;
   const strip = s.strip || 0, gridKeys = s.cols * s.rows;
-  const cols = s.cols + (strip ? 1 : 0);
-  g.style.gridTemplateColumns = `repeat(${cols}, 1fr)`;
+  g.style.gridTemplateColumns = `repeat(${s.cols + (strip ? 1 : 0)}, 1fr)`;
   g.replaceChildren();
   const byIndex = new Map(s.keys.map(k => [k.index, k]));
-  const cell = i => {
-    const k = byIndex.get(i), b = document.createElement("button");
-    b.className = "key" + (k ? "" : " empty");
-    if (k) {
-      b.textContent = k.label;
-      b.style.background = `rgb(${k.color.join(",")})`;
-      b.onclick = () => { navigator.vibrate?.(10); ws.send(JSON.stringify({ type: "press", key: i })); };
-    }
+  // kind: "" = button, "seg" = side LCD segment, "touch" = touch point.
+  const cell = (i, kind) => {
+    const k = byIndex.get(i), b = el("button", `key ${kind}${k ? "" : " empty"}`, k?.label);
+    paint(b, k);
+    // Neo touch points page back and forth even when unassigned.
+    if (kind === "touch" && !k) { b.classList.remove("empty"); b.textContent = i === gridKeys ? "‹" : "›"; }
+    b.onclick = () => send(kind === "touch" && !k ? { type: "page", delta: i === gridKeys ? -1 : 1 } : { type: "press", key: i });
     return b;
   };
   for (let r = 0; r < s.rows; r++) {
-    for (let c = 0; c < s.cols; c++) g.append(cell(r * s.cols + c));
-    if (strip) g.append(r < strip ? cell(gridKeys + r) : document.createElement("span"));
+    for (let c = 0; c < s.cols; c++) g.append(cell(r * s.cols + c, ""));
+    if (strip && !s.strip_touch) g.append(r < strip ? cell(gridKeys + r, "seg") : document.createElement("span"));
   }
+  if (strip && !s.strip_touch) g.style.gridTemplateColumns = `repeat(${s.cols + 1}, 1fr)`;
+  else g.style.gridTemplateColumns = `repeat(${s.cols}, 1fr)`;
+  if (s.strip_touch) for (let n = 0; n < strip; n++) {
+    const b = cell(gridKeys + n, "touch");
+    b.style.gridColumn = n === 0 ? "1" : String(s.cols);
+    g.append(b);
+  }
+  renderDials(s);
   $("info").textContent = `${s.page_name} · 장치 ${s.devices.length ? s.devices.join(", ") : "없음"}`;
 }
+
+function renderDials(s) {
+  const knobs = new Map(s.knobs.map(k => [k.index, k]));
+  const ids = [...Array(s.dials).keys()];
+  $("lcd").hidden = !s.lcd || !s.dials;
+  $("dials").hidden = !s.dials;
+  $("lcd").replaceChildren(...ids.map(i => {
+    const b = el("button", "seg", knobs.get(i)?.label);
+    paint(b, knobs.get(i)); b.dataset.dial = i;
+    return b;
+  }));
+  $("dials").replaceChildren(...ids.map(i => {
+    const box = el("div", "dial"), knob = el("button", "knob"), turn = el("div", "turn");
+    knob.setAttribute("aria-label", `다이얼 ${i + 1} 누르기`);
+    paint(knob, knobs.get(i));
+    // Drag around or along the knob to turn it; a tap without movement presses it.
+    let y = null, moved = false;
+    knob.onpointerdown = e => { y = e.clientY + e.clientX * -1; moved = false; knob.setPointerCapture(e.pointerId); };
+    knob.onpointermove = e => {
+      if (y === null) return;
+      const now = e.clientY + e.clientX * -1, ticks = Math.trunc((y - now) / 24);
+      if (ticks) { send({ type: "dial", dial: i, turn: ticks }); y = now; moved = true; }
+    };
+    knob.onpointerup = () => { if (y !== null && !moved) send({ type: "dial", dial: i }); y = null; };
+    knob.onpointercancel = () => { y = null; };
+    for (const [t, label] of [[-1, "⟲"], [1, "⟳"]]) {
+      const b = el("button", "", label);
+      b.onclick = () => send({ type: "dial", dial: i, turn: t });
+      turn.append(b);
+    }
+    box.append(knob, el("span", "", s.lcd ? `다이얼 ${i + 1}` : knobs.get(i)?.label || `다이얼 ${i + 1}`), turn);
+    return box;
+  }));
+}
+
+// LCD strip: tap a segment to press its dial, swipe to change page.
+let swipeFrom = null;
+$("lcd").onpointerdown = e => { swipeFrom = e.clientX; };
+$("lcd").onpointerup = e => {
+  if (swipeFrom === null) return;
+  const dx = e.clientX - swipeFrom; swipeFrom = null;
+  if (Math.abs(dx) > 60) return send({ type: "page", delta: dx < 0 ? 1 : -1 });
+  const seg = document.elementFromPoint(e.clientX, e.clientY)?.closest("[data-dial]");
+  if (seg) send({ type: "dial", dial: +seg.dataset.dial });
+};
 
 $("connect").onsubmit = e => { e.preventDefault(); connect($("host").value.trim(), $("token").value.trim()); };
 defaults().then(({ host, token }) => {
   $("host").value = host; $("token").value = token;
-  if (host && token) connect(host, token); else $("connect").hidden = false;
+  show(false);
+  if (host && token) connect(host, token);
 });
 </script>
 </body>
