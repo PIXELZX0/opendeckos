@@ -112,6 +112,9 @@ const BUILTINS: [(Kind, &str, &str, &str); 20] = [
     (Kind::Date, "Date", "▦", "Display"),
 ];
 
+/// Categories of the built-in actions, in list order.
+const BUILTIN_GROUPS: [&str; 5] = ["System", "Media", "Discord", "Navigation", "Display"];
+
 /// Hotkey names of the media actions (see `hotkey::parse`).
 const MEDIA_KEYS: [&str; 6] = ["playpause", "nexttrack", "prevtrack", "volumeup", "volumedown", "mute"];
 
@@ -263,7 +266,7 @@ fn status_chip(on: bool, text: impl Into<SharedString>) -> Div {
 }
 
 /// Small picture of a deck for the home screen: key colours of the page it shows.
-fn mini_deck(p: &Profile, page: usize, dials: usize, scale: f32) -> Div {
+fn mini_deck(p: &Profile, page: usize, dials: usize, screen: bool, scale: f32) -> Div {
     let sz = |v: f32| px(v * scale);
     let cell = |k: Option<&KeyCfg>| {
         let c = match k {
@@ -281,12 +284,15 @@ fn mini_deck(p: &Profile, page: usize, dials: usize, scale: f32) -> Div {
         }
         grid = grid.child(row);
     }
-    // An upright deck (one column, AU05) has its dial on top; others have keys first.
+    // Same places as on the canvas: an upright deck (one column, AU05) has its dial on top, a single
+    // dial sits beside the keys, several sit in a row under them (below the touch strip, if any).
     let upright = p.cols == 1 && p.rows > 1;
     let dials = if dials * 3 <= p.strip { dials } else { 0 };
-    let mut knobs = div().flex().when(!upright, |d| d.flex_col()).gap(sz(6.));
+    let under = dials > 1 && !upright;
+    let slot = (p.cols as f32 * 32. / dials.max(1) as f32).max(if under { 32. } else { 26. });
+    let mut knobs = div().flex();
     for _ in 0..dials {
-        knobs = knobs.child(div().size(sz(26.)).rounded_full().bg(rgb(0x202020)).border_2().border_color(rgb(0x3a3a3a)));
+        knobs = knobs.child(div().when(under, |d| d.w(sz(slot))).flex().justify_center().child(div().size(sz(26.)).rounded_full().bg(rgb(0x202020)).border_2().border_color(rgb(0x3a3a3a))));
     }
     // ponytail: shows at most one column of side keys.
     let plain = p.strip - dials * 3;
@@ -294,9 +300,13 @@ fn mini_deck(p: &Profile, page: usize, dials: usize, scale: f32) -> Div {
     for n in 0..plain.min(p.rows.max(1)) {
         side = side.child(cell(p.key(page, p.cols * p.rows + n)));
     }
-    let deck = div().flex().when(upright, |d| d.flex_col().items_center()).gap(sz(10.)).p(sz(14.)).rounded(sz(16.)).bg(rgb(0x0b0b0b)).border_1().border_color(rgb(0x262626)).shadow_lg();
-    let deck = if upright { deck.when(dials > 0, |d| d.child(knobs)).child(grid) } else { deck.child(grid).when(plain > 0, |d| d.child(side)).when(dials > 0, |d| d.child(knobs)) };
-    deck
+    let deck = div().flex().when(upright || under, |d| d.flex_col().items_center()).gap(sz(10.)).p(sz(14.)).rounded(sz(16.)).bg(rgb(0x0b0b0b)).border_1().border_color(rgb(0x262626)).shadow_lg();
+    if upright {
+        return deck.when(dials > 0, |d| d.child(knobs)).child(grid);
+    }
+    let keys = div().flex().gap(sz(10.)).child(grid).when(plain > 0, |d| d.child(side));
+    let strip = div().w(sz(p.cols as f32 * 32. - 6.)).h(sz(15.)).rounded(sz(3.)).bg(rgb(0x000000)).border_1().border_color(rgb(SCREEN_FRAME));
+    deck.child(keys).when(under && screen, |d| d.child(strip)).when(dials > 0, |d| d.child(knobs))
 }
 
 fn caption(t: &str) -> Div {
@@ -320,7 +330,7 @@ fn glyph(g: &str, size: f32) -> Div {
 
 fn icon_or_glyph(icon: Option<ImageSource>, g: &str, size: f32) -> AnyElement {
     match icon {
-        Some(p) => img(p).size(px(size)).flex_none().rounded_md().into_any_element(),
+        Some(p) => img(p).size(px(size)).flex_none().rounded(px(size * 0.22)).into_any_element(),
         None => glyph(g, size).into_any_element(),
     }
 }
@@ -1402,7 +1412,7 @@ impl Editor {
             .entry(format!("{:?}{body}", opendeck_core::icons::tile(&a)))
             .or_insert_with(|| {
                 let pic = opendeck_core::icons::action_image(&a, false, true)?;
-                let png = render::encode_png(&render::compose([58, 58, 58], Some(&pic), "", None, 56));
+                let png = render::encode_png(&render::compose([58, 58, 58], Some(&pic), "", None, 112));
                 Some(Arc::new(Image::from_bytes(ImageFormat::Png, png)))
             })
             .clone()
@@ -1450,13 +1460,14 @@ impl Editor {
     }
 
     /// One segment of the LCD strip; it shows, and selects, the dial's press key.
-    fn lcd_segment(&mut self, i: usize, dial: usize, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn lcd_segment(&mut self, i: usize, dial: usize, width: f32, cx: &mut Context<Self>) -> Stateful<Div> {
         let page = self.page;
         let label = self.draft.key(page, i).map(|k| k.label.replace('\n', " ")).filter(|l| !l.is_empty()).unwrap_or_else(|| format!("LCD {}", dial + 1));
         let color = self.draft.key(page, i).map_or(0x05070a, |k| u32::from_be_bytes([0, k.color[0], k.color[1], k.color[2]]));
         div()
             .id(("lcd", dial))
-            .w(px(150.))
+            .w(px(width))
+            .flex_none()
             .h(px(48.))
             .flex()
             .items_center()
@@ -1482,6 +1493,17 @@ impl Editor {
             .child(self.cell(base, 44., 22., "↺", cx))
             .child(self.cell(base + 1, KEY, KEY / 2., "●", cx).border_4())
             .child(self.cell(base + 2, 44., 22., "↻", cx))
+    }
+
+    /// A dial no wider than a key, turn buttons under the knob, so it lines up with the column above.
+    fn knob_stacked(&mut self, base: usize, cx: &mut Context<Self>) -> Div {
+        div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap_2()
+            .child(self.cell(base + 1, KEY, KEY / 2., "●", cx).border_4())
+            .child(div().flex().gap_2().child(self.cell(base, 38., 19., "↺", cx)).child(self.cell(base + 2, 38., 19., "↻", cx)))
     }
 
     /// Dials of the deck being edited, and the first strip index they use.
@@ -1574,16 +1596,19 @@ impl Editor {
             let state = if dev.is_empty() { if remotes == 1 { "Connected".to_string() } else { format!("{remotes} connected") } } else { self.conn_text(&dev, on) };
             let (profile, page) = (self.host.profile(&dev), self.host.page(&dev));
             let dials = self.host.layout(&dev).map_or(0, |l| l.dials);
+            let screen = has_touch_strip(&dev);
             let hot = self.hovered.as_ref() == Some(&dev);
             // Room for the grown picture is reserved, so neighbours do not shift under the pointer.
-            let w = (profile.cols as f32 * 32. + 22.) * GROW;
-            let h = (profile.rows as f32 * 32. + 22.) * GROW;
+            let w = (profile.cols as f32 * 32. + 24.) * GROW;
+            // Several dials add a row under the keys, a touch strip one more.
+            let below = if dials > 1 && profile.cols > 1 && dials * 3 <= profile.strip { if screen { 61. } else { 36. } } else { 0. };
+            let h = (profile.rows as f32 * 32. + 24. + below) * GROW;
             let preview = div().min_w(px(w)).min_h(px(h)).flex().items_center().justify_center().when(!on, |d| d.opacity(0.4));
             let preview = if hot {
                 let grow = Animation::new(Duration::from_millis(140)).with_easing(ease_in_out);
-                preview.with_animation(("grow", n), grow, move |d, t| d.child(mini_deck(&profile, page, dials, 1. + (GROW - 1.) * t))).into_any_element()
+                preview.with_animation(("grow", n), grow, move |d, t| d.child(mini_deck(&profile, page, dials, screen, 1. + (GROW - 1.) * t))).into_any_element()
             } else {
-                preview.child(mini_deck(&profile, page, dials, 1.)).into_any_element()
+                preview.child(mini_deck(&profile, page, dials, screen, 1.)).into_any_element()
             };
             let hover_dev = dev.clone();
             cards = cards.child(
@@ -1920,6 +1945,16 @@ impl Editor {
             deck = div().flex().flex_col().items_center().gap(px(22.)).p(px(22.)).rounded(px(26.)).bg(rgb(0x0b0b0b)).border_1().border_color(rgb(0x262626)).shadow_2xl().child(self.knob(dial0, cx)).child(deck.p_0().border_0().shadow_none());
         } else if dials == 1 {
             deck = deck.child(div().ml(px(22.)).child(self.knob(dial0, cx)));
+        } else if dials > 1 && has_touch_strip(&self.dev) {
+            // Stream Deck +: keys, then the touch strip, then the dials, in shared columns.
+            let pitch = cols as f32 * (KEY + 14.) / dials as f32;
+            let mut screen = div().flex().gap_1().p_1().rounded(px(8.)).bg(rgb(0x000000)).border_2().border_color(rgb(SCREEN_FRAME));
+            let mut row = div().flex();
+            for d in 0..dials {
+                screen = screen.child(self.lcd_segment(dial0 + d * 3 + 1, d, pitch - 4., cx));
+                row = row.child(div().w(px(pitch)).flex_none().flex().justify_center().child(self.knob_stacked(dial0 + d * 3, cx)));
+            }
+            deck = div().flex().flex_col().items_center().gap(px(18.)).p(px(22.)).rounded(px(26.)).bg(rgb(0x0b0b0b)).border_1().border_color(rgb(0x262626)).shadow_2xl().child(deck.p_0().border_0().shadow_none()).child(screen).child(row);
         } else if dials > 1 {
             let mut row = div().flex().gap(px(22.)).justify_center();
             for d in 0..dials {
@@ -1927,19 +1962,11 @@ impl Editor {
             }
             deck = div().flex().flex_col().items_center().gap(px(18.)).p(px(22.)).rounded(px(26.)).bg(rgb(0x0b0b0b)).border_1().border_color(rgb(0x262626)).shadow_2xl().child(deck.p_0().border_0().shadow_none()).child(row);
         }
-        if dials > 0 && has_touch_strip(&self.dev) {
-            let mut screen = div().flex().gap_1().p_1().rounded(px(8.)).bg(rgb(0x000000)).border_2().border_color(rgb(SCREEN_FRAME));
-            for d in 0..dials {
-                screen = screen.child(self.lcd_segment(dial0 + d * 3 + 1, d, cx));
-            }
-            deck = div().flex().flex_col().items_center().gap(px(10.)).child(screen).child(deck);
-        }
-        // my_auto rather than justify_center: centred when it fits, scrollable (not clipped) when not.
+        // Auto margins rather than centring: centred when it fits, scrollable (not clipped) when not.
         base.flex()
-            .flex_col()
-            .items_center()
+            .items_start()
             .p_6()
-            .child(div().my_auto().flex().flex_col().items_center().gap_8().child(deck).child(self.page_bar(cx)))
+            .child(div().mx_auto().flex_none().min_h_full().justify_center().flex().flex_col().items_center().gap_8().child(deck).child(self.page_bar(cx)))
             .into_any_element()
     }
 
@@ -2226,7 +2253,7 @@ impl Editor {
         type Row = (DragAction, Option<ImageSource>, &'static str, String);
         type Group = (String, Option<PathBuf>, Option<String>, Vec<Row>);
         let mut groups: Vec<Group> = vec![];
-        for group in ["System", "Media", "Discord", "Navigation", "Display"] {
+        for group in BUILTIN_GROUPS {
             let rows: Vec<Row> = BUILTINS
                 .iter()
                 .filter(|b| b.3 == group && matches(group, b.1))
@@ -2254,6 +2281,7 @@ impl Editor {
             if rows.is_empty() {
                 continue;
             }
+            let plugin = gi >= BUILTIN_GROUPS.len();
             let open = !self.collapsed.contains(&name) || !q.is_empty();
             let key = name.clone();
             list = list.child(
@@ -2280,6 +2308,38 @@ impl Editor {
                 list = list.child(div().px_4().pl(px(34.)).pb_1().text_xs().text_color(rgb(WARN)).child(w));
             }
             if !open {
+                continue;
+            }
+            if !plugin {
+                // Built-in actions look like the keys they make: a picture with its name below.
+                let mut tiles = div().flex().flex_wrap().px_3().pb_2();
+                for (ri, (drag, icon, g, _)) in rows.into_iter().enumerate() {
+                    let click = drag.clone();
+                    tiles = tiles.child(
+                        div()
+                            .id(("act", gi * 1000 + ri))
+                            .w(relative(1. / 3.))
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap(px(6.))
+                            .px_1()
+                            .py_2()
+                            .rounded_lg()
+                            .cursor_grab()
+                            .hover(|s| s.bg(rgb(HOVER)))
+                            .active(|s| s.bg(rgb(LINE)))
+                            .on_drag(drag.clone(), |d: &DragAction, _, _, cx| cx.new(|_| d.clone()))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(i) = this.sel {
+                                    this.assign(i, &click, cx);
+                                }
+                            }))
+                            .child(icon_or_glyph(icon, g, 52.))
+                            .child(div().w_full().text_xs().text_center().truncate().child(drag.name.clone())),
+                    );
+                }
+                list = list.child(tiles);
                 continue;
             }
             for (ri, (drag, icon, g, tip)) in rows.into_iter().enumerate() {

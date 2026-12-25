@@ -30,31 +30,39 @@ fn site(url: &str) -> Option<String> {
     (!host.is_empty() && host.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')).then(|| host.to_ascii_lowercase())
 }
 
+/// Speaker body shared by the volume glyphs.
+macro_rules! speaker {
+    ($rest:literal) => {
+        concat!(r#"<g stroke="white" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M7 19h7l9-8v26l-9-8H7z"/><path fill="none" d=""#, $rest, r#""/></g>"#)
+    };
+}
+
 const MEDIA: [(&str, &str); 6] = [
-    ("playpause", r#"<path d="M14 12v24l17-12z"/><rect x="33" y="12" width="5" height="24"/><rect x="41" y="12" width="5" height="24"/>"#),
-    ("nexttrack", r#"<path d="M8 12v24l15-12zM23 12v24l15-12z"/><rect x="38" y="12" width="4" height="24"/>"#),
-    ("prevtrack", r#"<path d="M40 12v24L25 24zM25 12v24L10 24z"/><rect x="6" y="12" width="4" height="24"/>"#),
-    ("volumeup", r#"<path d="M6 18h8l10-8v28l-10-8H6z"/><path d="M30 17a10 10 0 0 1 0 14M35 12a17 17 0 0 1 0 24" fill="none" stroke="white" stroke-width="3"/>"#),
-    ("volumedown", r#"<path d="M6 18h8l10-8v28l-10-8H6z"/><path d="M30 17a10 10 0 0 1 0 14" fill="none" stroke="white" stroke-width="3"/>"#),
-    ("mute", r#"<path d="M6 18h8l10-8v28l-10-8H6z"/><path d="M30 18l12 12M42 18L30 30" stroke="white" stroke-width="3"/>"#),
+    ("playpause", r#"<g stroke="white" stroke-width="3" stroke-linejoin="round"><path d="M8 13v22l16-11z"/></g><rect x="30" y="11.5" width="5" height="25" rx="2.5"/><rect x="39" y="11.5" width="5" height="25" rx="2.5"/>"#),
+    ("nexttrack", r#"<g stroke="white" stroke-width="3" stroke-linejoin="round"><path d="M12 12v24l18-12z"/></g><rect x="34" y="10.5" width="5" height="27" rx="2.5"/>"#),
+    ("prevtrack", r#"<g stroke="white" stroke-width="3" stroke-linejoin="round"><path d="M36 12v24L18 24z"/></g><rect x="9" y="10.5" width="5" height="27" rx="2.5"/>"#),
+    ("volumeup", speaker!("M31 24h12M37 18v12")),
+    ("volumedown", speaker!("M31 24h12")),
+    ("mute", speaker!("M32 19l10 10M42 19L32 29")),
 ];
 
-const S: &str = r#"fill="none" stroke="white" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round""#;
+/// Outline style shared by every other glyph.
+const S: &str = r#"fill="none" stroke="white" stroke-width="3" stroke-linecap="round" stroke-linejoin="round""#;
 
-/// Tile colours (top, bottom of the gradient) per built-in action, Stream Deck style:
-/// one colour per kind of action so keys are told apart at a glance.
+/// Tile colours (top, bottom of the gradient) per built-in action: one muted colour per
+/// kind of action, so keys are told apart at a glance and white glyphs and titles stay readable.
 pub fn tile(a: &Action) -> Option<(u32, u32)> {
     Some(match a {
-        Action::OpenUrl { .. } => (0x3d8bfd, 0x1a56c4),
-        Action::OpenApp { .. } => (0x8b6cf0, 0x5536c4),
-        Action::Hotkey { keys } if glyph(keys).is_some() => (0xf0567f, 0xb8264f),
-        Action::Hotkey { .. } => (0x5b6b80, 0x323c4a),
-        Action::Run { .. } => (0x3a3f47, 0x15181d),
-        Action::Page { .. } | Action::NextPage | Action::PrevPage | Action::PageIndicator => (0x22b8a0, 0x0f7a68),
-        Action::SwitchProfile { .. } => (0x4f7bd9, 0x2a4c9c),
-        Action::Discord { .. } => (0x5865f2, 0x3c45c4),
-        Action::Clock => (0xf5a524, 0xc96d0a),
-        Action::Date => (0xf06b3c, 0xc23d14),
+        Action::OpenUrl { .. } => (0x2f6fd0, 0x2559ab),
+        Action::OpenApp { .. } => (0x7453c4, 0x5d40a3),
+        Action::Hotkey { keys } if glyph(keys).is_some() => (0xc43d62, 0xa12f4f),
+        Action::Hotkey { .. } => (0x4d5a6b, 0x3c4754),
+        Action::Run { .. } => (0x2f343b, 0x22262b),
+        Action::Page { .. } | Action::NextPage | Action::PrevPage | Action::PageIndicator => (0x168472, 0x106a5b),
+        Action::SwitchProfile { .. } => (0x2b7a96, 0x20627a),
+        Action::Discord { .. } => (0x5865f2, 0x4752c4),
+        Action::Clock => (0xb8720f, 0x985c08),
+        Action::Date => (0xc05230, 0x9e4124),
         _ => return None,
     })
 }
@@ -68,7 +76,7 @@ pub fn action_image(a: &Action, raised: bool, tiled: bool) -> Option<DynamicImag
             let (vb, x, w) = if raised { ("-18 -10 84 84", -18, 84) } else { ("-12 -12 72 72", -12, 72) };
             let y = if raised { -10 } else { -12 };
             let svg = format!(
-                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="{vb}" fill="white"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#{top:06x}"/><stop offset="1" stop-color="#{bottom:06x}"/></linearGradient><radialGradient id="h" cx=".5" cy="0" r="1"><stop offset="0" stop-color="white" stop-opacity=".22"/><stop offset=".6" stop-color="white" stop-opacity="0"/></radialGradient></defs><rect x="{x}" y="{y}" width="{w}" height="{w}" fill="url(#g)"/><rect x="{x}" y="{y}" width="{w}" height="{w}" fill="url(#h)"/>{body}</svg>"##
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="{vb}" fill="white"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#{top:06x}"/><stop offset="1" stop-color="#{bottom:06x}"/></linearGradient></defs><rect x="{x}" y="{y}" width="{w}" height="{w}" fill="url(#g)"/>{body}</svg>"##
             );
             crate::render::render_svg(svg.as_bytes())
         }
@@ -78,25 +86,25 @@ pub fn action_image(a: &Action, raised: bool, tiled: bool) -> Option<DynamicImag
 /// Glyph of a built-in action, also its fallback while a favicon/app icon loads or when there is none.
 pub fn builtin(a: &Action) -> Option<String> {
     let body = match a {
-        Action::OpenUrl { .. } => format!(r#"<g {S}><circle cx="24" cy="24" r="17"/><ellipse cx="24" cy="24" rx="7" ry="17"/><path d="M7 24h34M10 15h28M10 33h28"/></g>"#),
-        Action::OpenApp { .. } => r#"<rect x="8" y="8" width="13" height="13" rx="3"/><rect x="27" y="8" width="13" height="13" rx="3"/><rect x="8" y="27" width="13" height="13" rx="3"/><rect x="27" y="27" width="13" height="13" rx="3"/>"#.into(),
+        Action::OpenUrl { .. } => format!(r#"<g {S}><circle cx="24" cy="24" r="17"/><ellipse cx="24" cy="24" rx="7.5" ry="17"/><path d="M7 24h34"/></g>"#),
+        Action::OpenApp { .. } => format!(r#"<g {S}><rect x="8" y="8" width="13" height="13" rx="3.5"/><rect x="27" y="8" width="13" height="13" rx="3.5"/><rect x="8" y="27" width="13" height="13" rx="3.5"/><path d="M33.5 27.5v12M27.5 33.5h12"/></g>"#),
         Action::Hotkey { keys } => match glyph(keys) {
             Some(m) => m.into(),
-            None => format!(r#"<g {S}><rect x="4" y="12" width="40" height="26" rx="4"/><path d="M11 20h2M18 20h2M25 20h2M32 20h2M37 20h0M11 26h2M18 26h2M25 26h2M32 26h4M15 32h18"/></g>"#),
+            None => format!(r#"<g {S}><rect x="4" y="11" width="40" height="26" rx="5"/><path d="M12 19h.01M20 19h.01M28 19h.01M36 19h.01M12 29h.01M19 29h10M36 29h.01"/></g>"#),
         },
-        Action::Run { .. } => format!(r#"<g {S}><rect x="4" y="8" width="40" height="32" rx="4"/><path d="M12 18l7 6-7 6M23 31h12"/></g>"#),
-        Action::Page { .. } => format!(r#"<g {S}><rect x="14" y="6" width="26" height="30" rx="3"/><path d="M8 13v26a3 3 0 0 0 3 3h21"/></g>"#),
-        Action::NextPage => r#"<path d="M8 24h30M27 13l11 11-11 11" fill="none" stroke="white" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>"#.into(),
-        Action::PrevPage => r#"<path d="M40 24H10M21 13L10 24l11 11" fill="none" stroke="white" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>"#.into(),
-        Action::PageIndicator => r#"<circle cx="12" cy="24" r="4"/><circle cx="24" cy="24" r="4" opacity=".45"/><circle cx="36" cy="24" r="4" opacity=".45"/>"#.into(),
-        Action::SwitchProfile { .. } => format!(r#"<g {S}><rect x="5" y="9" width="22" height="22" rx="4"/><rect x="21" y="17" width="22" height="22" rx="4"/><path d="M30 6l5 3-5 3M12 42l-5-3 5-3"/></g>"#),
-        Action::Discord { control: DiscordControl::Deafen, .. } => format!(r#"<g {S}><path d="M8 32v-6a16 16 0 0 1 32 0v6"/><rect x="6" y="28" width="8" height="13" rx="3"/><rect x="34" y="28" width="8" height="13" rx="3"/></g>"#),
-        Action::Discord { control, .. } => {
-            let waves = if *control == DiscordControl::PushToTalk { "M40 14a10 10 0 0 1 0 12M8 14a10 10 0 0 0 0 12" } else { "" };
-            format!(r#"<g {S}><rect x="18" y="5" width="12" height="22" rx="6"/><path d="M12 21a12 12 0 0 0 24 0M24 33v8M17 42h14{waves}"/></g>"#)
-        }
-        Action::Clock => format!(r#"<g {S}><circle cx="24" cy="24" r="17"/><path d="M24 13v11l8 5"/></g>"#),
-        Action::Date => format!(r#"<g {S}><rect x="7" y="10" width="34" height="30" rx="4"/><path d="M7 19h34M16 6v8M32 6v8"/></g><rect x="14" y="25" width="6" height="6" rx="1"/>"#),
+        Action::Run { .. } => format!(r#"<g {S}><rect x="5" y="8" width="38" height="32" rx="5"/><path d="M13 18l6 6-6 6M24 30h10"/></g>"#),
+        Action::Page { .. } => format!(r#"<g {S}><rect x="15" y="6" width="25" height="29" rx="4"/><path d="M8 14v23a5 5 0 0 0 5 5h19"/></g>"#),
+        Action::NextPage => format!(r#"<g {S}><path d="M9 24h30M27 12l12 12-12 12"/></g>"#),
+        Action::PrevPage => format!(r#"<g {S}><path d="M39 24H9M21 12L9 24l12 12"/></g>"#),
+        Action::PageIndicator => r#"<rect x="6" y="19.5" width="18" height="9" rx="4.5"/><circle cx="32" cy="24" r="4" opacity=".5"/><circle cx="42" cy="24" r="4" opacity=".5"/>"#.into(),
+        Action::SwitchProfile { .. } => format!(r#"<g {S}><path d="M9 16h30M32 9l7 7-7 7M39 32H9M16 25l-7 7 7 7"/></g>"#),
+        Action::Discord { control, .. } => match control {
+            DiscordControl::Deafen => format!(r#"<g {S}><path d="M8 31v-6a16 16 0 0 1 32 0v6"/><rect x="7" y="28" width="8" height="13" rx="3.5"/><rect x="33" y="28" width="8" height="13" rx="3.5"/></g>"#),
+            DiscordControl::PushToTalk => format!(r#"<g {S}><rect x="18" y="6" width="12" height="21" rx="6"/><path d="M12 22a12 12 0 0 0 24 0M24 34v8M18 42h12M6 11a14 14 0 0 0 0 10M42 11a14 14 0 0 1 0 10"/></g>"#),
+            _ => format!(r#"<g {S}><rect x="18" y="6" width="12" height="21" rx="6"/><path d="M12 22a12 12 0 0 0 24 0M24 34v8M18 42h12"/></g>"#),
+        },
+        Action::Clock => format!(r#"<g {S}><circle cx="24" cy="24" r="17"/><path d="M24 14v10l7 4"/></g>"#),
+        Action::Date => format!(r#"<g {S}><rect x="7" y="10" width="34" height="31" rx="5"/><path d="M7 20h34M16 6v8M32 6v8"/></g><rect x="14" y="26" width="8" height="8" rx="2"/>"#),
         _ => return None,
     };
     Some(body)
