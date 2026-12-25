@@ -4,6 +4,7 @@
 use crate::perms::Perm;
 use crate::text_input::TextInput;
 use gpui::{prelude::*, *};
+use opendeck_core::device::elgato::{has_touch_points, has_touch_strip};
 use opendeck_core::edit::{describe, hex_color, parse_hex_color};
 use opendeck_core::host::{context, LogoWrite};
 use opendeck_core::hotkey::{Mod, Modifier, Side};
@@ -28,6 +29,9 @@ const ACCENT: u32 = 0x4fe3c1;
 const ON_ACCENT: u32 = 0x0d0d0d;
 const CHIP: u32 = 0x0c0c0c;
 const OK: u32 = 0x4cc38a;
+const SCREEN_FRAME: u32 = 0x3a4154;
+/// How much a deck picture grows under the pointer.
+const GROW: f32 = 1.18;
 const KEY_EMPTY: u32 = 0x121212;
 const DANGER: u32 = 0xe5534b;
 const WARN: u32 = 0xd9a32a;
@@ -39,6 +43,7 @@ const PALETTE: [u32; 10] = [0x000000, 0x20242f, 0x1e5ac8, 0xc84632, 0x28963c, 0x
 #[derive(Clone, Copy, PartialEq)]
 enum Screen {
     Home,
+    Settings,
     Device,
     /// macOS privacy permissions still to grant.
     Permissions,
@@ -258,18 +263,19 @@ fn status_chip(on: bool, text: impl Into<SharedString>) -> Div {
 }
 
 /// Small picture of a deck for the home screen: key colours of the page it shows.
-fn mini_deck(p: &Profile, page: usize, dials: usize) -> Div {
+fn mini_deck(p: &Profile, page: usize, dials: usize, scale: f32) -> Div {
+    let sz = |v: f32| px(v * scale);
     let cell = |k: Option<&KeyCfg>| {
         let c = match k {
             Some(k) if k.color != [0, 0, 0] => u32::from_be_bytes([0, k.color[0], k.color[1], k.color[2]]),
             Some(_) => 0x303030,
             None => KEY_EMPTY,
         };
-        div().size(px(26.)).rounded(px(6.)).bg(rgb(c)).border_1().border_color(rgb(0x2a2a2a))
+        div().size(sz(26.)).rounded(sz(6.)).bg(rgb(c)).border_1().border_color(rgb(0x2a2a2a))
     };
-    let mut grid = div().flex().flex_col().gap(px(6.));
+    let mut grid = div().flex().flex_col().gap(sz(6.));
     for r in 0..p.rows {
-        let mut row = div().flex().gap(px(6.));
+        let mut row = div().flex().gap(sz(6.));
         for c in 0..p.cols {
             row = row.child(cell(p.key(page, r * p.cols + c)));
         }
@@ -278,17 +284,17 @@ fn mini_deck(p: &Profile, page: usize, dials: usize) -> Div {
     // An upright deck (one column, AU05) has its dial on top; others have keys first.
     let upright = p.cols == 1 && p.rows > 1;
     let dials = if dials * 3 <= p.strip { dials } else { 0 };
-    let mut knobs = div().flex().when(!upright, |d| d.flex_col()).gap(px(6.));
+    let mut knobs = div().flex().when(!upright, |d| d.flex_col()).gap(sz(6.));
     for _ in 0..dials {
-        knobs = knobs.child(div().size(px(26.)).rounded_full().bg(rgb(0x202020)).border_2().border_color(rgb(0x3a3a3a)));
+        knobs = knobs.child(div().size(sz(26.)).rounded_full().bg(rgb(0x202020)).border_2().border_color(rgb(0x3a3a3a)));
     }
     // ponytail: shows at most one column of side keys.
     let plain = p.strip - dials * 3;
-    let mut side = div().flex().flex_col().gap(px(6.)).pl(px(10.)).border_l_1().border_color(rgb(0x262626));
+    let mut side = div().flex().flex_col().gap(sz(6.)).pl(sz(10.)).border_l_1().border_color(rgb(0x262626));
     for n in 0..plain.min(p.rows.max(1)) {
         side = side.child(cell(p.key(page, p.cols * p.rows + n)));
     }
-    let deck = div().flex().when(upright, |d| d.flex_col().items_center()).gap(px(10.)).p(px(14.)).rounded(px(16.)).bg(rgb(0x0b0b0b)).border_1().border_color(rgb(0x262626)).shadow_lg();
+    let deck = div().flex().when(upright, |d| d.flex_col().items_center()).gap(sz(10.)).p(sz(14.)).rounded(sz(16.)).bg(rgb(0x0b0b0b)).border_1().border_color(rgb(0x262626)).shadow_lg();
     let deck = if upright { deck.when(dials > 0, |d| d.child(knobs)).child(grid) } else { deck.child(grid).when(plain > 0, |d| d.child(side)).when(dials > 0, |d| d.child(knobs)) };
     deck
 }
@@ -338,6 +344,10 @@ pub struct Editor {
     seen: u64,
     host_page: usize,
     remote: String,
+    /// Remote decks connected at the last tick.
+    remotes: usize,
+    /// Deck card under the pointer on the home screen.
+    hovered: Option<String>,
     /// http://127.0.0.1:port of the local web server (property inspectors), if it runs.
     web: Option<String>,
     plugins_dir: PathBuf,
@@ -439,6 +449,8 @@ impl Editor {
             seen: 0,
             host_page,
             remote,
+            remotes: 0,
+            hovered: None,
             web,
             plugins_dir,
             search,
@@ -564,6 +576,17 @@ impl Editor {
         }
         if self.draft != self.base && self.last_edit.elapsed() > Duration::from_millis(400) && self.last_try.as_ref() != Some(&self.draft) {
             self.save(cx);
+        }
+        let remotes = self.host.remotes.load(Ordering::SeqCst);
+        if remotes != self.remotes {
+            self.remotes = remotes;
+            if remotes == 0 && self.dev.is_empty() && self.screen == Screen::Device {
+                if self.draft != self.base {
+                    self.save(cx);
+                }
+                self.go_home(cx);
+            }
+            cx.notify();
         }
         let now = self.host.version.load(Ordering::SeqCst);
         if now == self.seen {
@@ -1180,7 +1203,7 @@ impl Editor {
     }
 
     fn change_strip(&mut self, delta: isize, cx: &mut Context<Self>) {
-        self.draft.strip = (self.draft.strip as isize + delta).clamp(0, 16) as usize;
+        self.draft.strip = (self.draft.strip as isize + delta).clamp(0, opendeck_core::profile::MAX_STRIP as isize) as usize;
         if self.sel.is_some_and(|s| s >= self.draft.slots()) {
             self.sel = None;
             self.sync_inputs(cx);
@@ -1426,6 +1449,30 @@ impl Editor {
         d
     }
 
+    /// One segment of the LCD strip; it shows, and selects, the dial's press key.
+    fn lcd_segment(&mut self, i: usize, dial: usize, cx: &mut Context<Self>) -> Stateful<Div> {
+        let page = self.page;
+        let label = self.draft.key(page, i).map(|k| k.label.replace('\n', " ")).filter(|l| !l.is_empty()).unwrap_or_else(|| format!("LCD {}", dial + 1));
+        let color = self.draft.key(page, i).map_or(0x05070a, |k| u32::from_be_bytes([0, k.color[0], k.color[1], k.color[2]]));
+        div()
+            .id(("lcd", dial))
+            .w(px(150.))
+            .h(px(48.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .overflow_hidden()
+            .rounded(px(4.))
+            .bg(rgb(color))
+            .border_2()
+            .border_color(if self.sel == Some(i) { rgb(ACCENT) } else { rgb(0x000000) })
+            .text_xs()
+            .text_color(rgb(0xffffff))
+            .cursor_pointer()
+            .child(label)
+            .on_click(cx.listener(move |this, _, _, cx| this.select_key(page, Some(i), cx)))
+    }
+
     /// A dial as on the device: turn left, press (the knob), turn right.
     fn knob(&mut self, base: usize, cx: &mut Context<Self>) -> Div {
         div()
@@ -1517,11 +1564,28 @@ impl Editor {
     fn home(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let connected = self.host.devices();
         let mut cards = div().flex().flex_wrap().justify_center().items_end().gap(px(40.));
-        for (n, dev) in self.host.decks().into_iter().enumerate() {
+        // The remote deck is listed only while a phone or browser is really connected.
+        let remotes = self.host.remotes.load(Ordering::SeqCst);
+        let decks: Vec<String> = self.host.decks().into_iter().filter(|d| !d.is_empty() || remotes > 0).collect();
+        let none = decks.is_empty();
+        for (n, dev) in decks.into_iter().enumerate() {
             let on = dev.is_empty() || connected.contains(&dev);
             let name = if dev.is_empty() { "Remote deck".to_string() } else { dev.clone() };
-            let state = if dev.is_empty() { "iPhone / iPad".to_string() } else { self.conn_text(&dev, on) };
-            let preview = mini_deck(&self.host.profile(&dev), self.host.page(&dev), self.host.layout(&dev).map_or(0, |l| l.dials));
+            let state = if dev.is_empty() { if remotes == 1 { "Connected".to_string() } else { format!("{remotes} connected") } } else { self.conn_text(&dev, on) };
+            let (profile, page) = (self.host.profile(&dev), self.host.page(&dev));
+            let dials = self.host.layout(&dev).map_or(0, |l| l.dials);
+            let hot = self.hovered.as_ref() == Some(&dev);
+            // Room for the grown picture is reserved, so neighbours do not shift under the pointer.
+            let w = (profile.cols as f32 * 32. + 22.) * GROW;
+            let h = (profile.rows as f32 * 32. + 22.) * GROW;
+            let preview = div().min_w(px(w)).min_h(px(h)).flex().items_center().justify_center().when(!on, |d| d.opacity(0.4));
+            let preview = if hot {
+                let grow = Animation::new(Duration::from_millis(140)).with_easing(ease_in_out);
+                preview.with_animation(("grow", n), grow, move |d, t| d.child(mini_deck(&profile, page, dials, 1. + (GROW - 1.) * t))).into_any_element()
+            } else {
+                preview.child(mini_deck(&profile, page, dials, 1.)).into_any_element()
+            };
+            let hover_dev = dev.clone();
             cards = cards.child(
                 div()
                     .id(("deck", n))
@@ -1533,9 +1597,19 @@ impl Editor {
                     .py_6()
                     .rounded(px(20.))
                     .cursor_pointer()
-                    .hover(|s| s.bg(rgb(PANEL)))
-                    .on_click(cx.listener(move |this, _, _, cx| this.open_dev(dev.clone(), cx)))
-                    .child(preview.when(!on, |d| d.opacity(0.4)))
+                    .on_hover(cx.listener(move |this, over: &bool, _, cx| {
+                        if *over {
+                            this.hovered = Some(hover_dev.clone());
+                        } else if this.hovered.as_ref() == Some(&hover_dev) {
+                            this.hovered = None;
+                        }
+                        cx.notify();
+                    }))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.hovered = None;
+                        this.open_dev(dev.clone(), cx)
+                    }))
+                    .child(preview)
                     .child(div().text_base().font_weight(FontWeight::SEMIBOLD).child(name))
                     .child(status_chip(on, state)),
             );
@@ -1563,10 +1637,11 @@ impl Editor {
                         }))
                     }))
                     .children(self.update_button(cx))
-                    .children(self.update.is_none().then(|| {
-                        button("check-update", if self.checking { "Checking…" } else { "Check for updates" }, false)
-                            .on_click(cx.listener(|this, _, _, cx| this.check_update(cx)))
-                    })),
+                    .child(button("settings", "⚙ Settings", false).on_click(cx.listener(|this, _, _, cx| {
+                        this.screen = Screen::Settings;
+                        this.status = None;
+                        cx.notify();
+                    }))),
             )
             .child(
                 div().id("decks").flex_1().min_h_0().overflow_y_scroll().flex().flex_col().items_center().p_8().child(
@@ -1577,20 +1652,52 @@ impl Editor {
                         .items_center()
                         .gap_6()
                         .child(cards)
-                        .child(caption("Plug in a Stream Deck–style device over USB and it shows up here.")),
+                        .child(caption(if none {
+                            "No deck connected. Plug one in over USB, or connect a phone with the details in Settings."
+                        } else {
+                            "Plug in a Stream Deck–style device over USB and it shows up here."
+                        })),
                 ),
             )
+            .into_any_element()
+    }
+
+    /// Updates, phone pairing and Discord status.
+    fn settings(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let card = |name: &str| div().flex().flex_col().gap_3().p_5().rounded(px(14.)).bg(rgb(PANEL)).child(div().text_base().font_weight(FontWeight::SEMIBOLD).child(name.to_string()));
+        let status = self.status.clone().map(|(msg, err)| div().text_sm().text_color(rgb(if err { DANGER } else { OK })).child(msg));
+        let check = button("check-update", if self.checking { "Checking…" } else { "Check for updates" }, false)
+            .on_click(cx.listener(|this, _, _, cx| this.check_update(cx)));
+        let updates = card("Updates")
+            .child(caption(&format!("OpenDeck OS {}", crate::update::current())))
+            .child(div().flex().items_center().gap_3().child(check).children(self.update_button(cx)))
+            .children(status);
+        let remote = card("Remote deck")
+            .child(caption("Connect a phone or browser with these details. The remote deck appears on the home screen while it is connected."))
+            .child(div().text_sm().child(self.remote.clone()));
+        let discord = card("Discord").child(self.discord_status(cx));
+        let top = div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .px_6()
+            .pt_5()
+            .pb_2()
+            .flex_none()
+            .child(icon_btn("back", "←").size(px(36.)).text_xl().on_click(cx.listener(|this, _, _, cx| {
+                this.status = None;
+                this.go_home(cx)
+            })))
+            .child(title("Settings"));
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(top)
             .child(
-                div()
-                    .px_8()
-                    .pb_5()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap_4()
-                    .child(div().px_3().py(px(6.)).rounded_md().bg(rgb(CHIP)).border_1().border_color(rgb(LINE)).text_xs().text_color(rgb(MUTED)).child(self.remote.clone()))
-                    .child(div().flex_1())
-                    .child(self.discord_status(cx)),
+                div().id("settings").flex_1().min_h_0().overflow_y_scroll().flex().flex_col().items_center().p_8().child(
+                    div().w(px(640.)).flex().flex_col().gap_4().child(updates).child(remote).child(discord),
+                ),
             )
             .into_any_element()
     }
@@ -1771,7 +1878,7 @@ impl Editor {
 
     fn canvas(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let query = self.search.read(cx).text().to_string();
-        let base = div().id("canvas").flex_1().min_h_0().overflow_y_scroll();
+        let base = div().id("canvas").flex_1().min_h_0().overflow_scroll();
         if !query.trim().is_empty() {
             return base.p_5().child(self.search_results(&query, cx)).into_any_element();
         }
@@ -1787,11 +1894,23 @@ impl Editor {
         }
         let (dials, dial0) = self.dials();
         let plain = if dials > 0 { dial0 - grid_keys } else { strip };
+        // Screens are framed black and square-cornered; keys are rounded, dials round.
+        let side_lcd = self.host.layout(&self.dev).is_some_and(|l| l.lcd.is_some());
+        let touch_points = has_touch_points(&self.dev);
         let mut deck = div().flex().items_center().p(px(22.)).rounded(px(26.)).bg(rgb(0x0b0b0b)).border_1().border_color(rgb(0x262626)).shadow_2xl().child(grid);
         if plain > 0 {
             let mut col = div().flex().flex_col().gap(px(14.)).ml(px(22.)).pl(px(22.)).border_l_1().border_color(rgb(0x262626));
+            if side_lcd {
+                col = col.p_2().rounded(px(8.)).bg(rgb(0x000000)).border_1().border_color(rgb(SCREEN_FRAME));
+            }
             for n in 0..plain {
-                col = col.child(self.key_cell(grid_keys + n, cx));
+                col = col.child(if side_lcd {
+                    self.cell(grid_keys + n, KEY, 4., "LCD", cx)
+                } else if touch_points {
+                    self.cell(grid_keys + n, 44., 22., "•", cx)
+                } else {
+                    self.key_cell(grid_keys + n, cx)
+                });
             }
             deck = deck.child(col);
         }
@@ -1807,6 +1926,13 @@ impl Editor {
                 row = row.child(self.knob(dial0 + d * 3, cx));
             }
             deck = div().flex().flex_col().items_center().gap(px(18.)).p(px(22.)).rounded(px(26.)).bg(rgb(0x0b0b0b)).border_1().border_color(rgb(0x262626)).shadow_2xl().child(deck.p_0().border_0().shadow_none()).child(row);
+        }
+        if dials > 0 && has_touch_strip(&self.dev) {
+            let mut screen = div().flex().gap_1().p_1().rounded(px(8.)).bg(rgb(0x000000)).border_2().border_color(rgb(SCREEN_FRAME));
+            for d in 0..dials {
+                screen = screen.child(self.lcd_segment(dial0 + d * 3 + 1, d, cx));
+            }
+            deck = div().flex().flex_col().items_center().gap(px(10.)).child(screen).child(deck);
         }
         // my_auto rather than justify_center: centred when it fits, scrollable (not clipped) when not.
         base.flex()
@@ -2386,6 +2512,7 @@ impl Render for Editor {
         }
         let screen = match self.screen {
             Screen::Home => self.home(cx),
+            Screen::Settings => self.settings(cx),
             Screen::Device => self.device_view(cx),
             Screen::Permissions => self.perms_view(cx),
         };

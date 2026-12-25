@@ -26,9 +26,9 @@ mod tools {
                 "elgato"
             } else if device::mirabox::model(d.vendor_id(), d.product_id()).is_some() {
                 "mirabox/ajazz (experimental)"
-            } else if device::au05::matches(d.vendor_id(), d.product_id(), d.usage_page()) {
+            } else if device::au05::matches(d.vendor_id(), d.product_id(), device::usage(d).0) {
                 "ulanzi au05 (experimental)"
-            } else if device::ulanzi::matches(d.vendor_id(), d.product_id(), d.interface_number(), d.usage_page()) {
+            } else if device::ulanzi::matches(d.vendor_id(), d.product_id(), d.interface_number(), device::usage(d).0) {
                 "ulanzi (experimental)"
             } else {
                 "-"
@@ -37,7 +37,7 @@ mod tools {
                 "{:04x}:{:04x}  {:<28} {:<6} {:04x}:{:04x}  {}  [{}]",
                 d.vendor_id(), d.product_id(),
                 d.product_string().unwrap_or("?"),
-                d.interface_number(), d.usage_page(), d.usage(), driver,
+                d.interface_number(), device::usage(d).0, device::usage(d).1, driver,
                 d.manufacturer_string().unwrap_or("?")
             );
         }
@@ -50,7 +50,7 @@ mod tools {
         let api = hidapi::HidApi::new()?;
         let mut threads = vec![];
         for info in api.device_list().filter(|d| d.vendor_id() == v && d.product_id() == p) {
-            let tag = format!("{:04x}:{:04x}", info.usage_page(), info.usage());
+            let tag = format!("{:04x}:{:04x}", device::usage(info).0, device::usage(info).1);
             let dev = match info.open_device(&api) {
                 Ok(d) => d,
                 Err(e) => {
@@ -62,7 +62,7 @@ mod tools {
             if let Some(m) = device::mirabox::model(v, p) {
                 let _ = dev.write(&device::mirabox::command(b"DIS", &[], m.packet()));
             }
-            let au05 = device::au05::matches(v, p, info.usage_page());
+            let au05 = device::au05::matches(v, p, device::usage(info).0);
             if au05 {
                 for r in device::au05::init() {
                     println!("{tag}: AU05 init -> {:?}", dev.write(&r));

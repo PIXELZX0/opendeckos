@@ -78,6 +78,9 @@ pub struct KeyCfg {
     pub action: Action,
 }
 
+/// Most extra keys a profile holds (Stream Deck + XL: six dials, 18 keys).
+pub const MAX_STRIP: usize = 24;
+
 /// Key background when none was chosen.
 pub const DEFAULT_COLOR: [u8; 3] = [32, 36, 48];
 
@@ -206,11 +209,11 @@ impl Default for Profile {
 impl Profile {
     /// Reject profiles that would break the host or UI.
     pub fn validate(&self) -> Result<(), String> {
-        if !(1..=8).contains(&self.cols) || !(1..=8).contains(&self.rows) {
-            return Err("cols/rows must be 1..=8".into());
+        if !(1..=16).contains(&self.cols) || !(1..=8).contains(&self.rows) || self.cols * self.rows + self.strip > 64 {
+            return Err("cols must be 1..=16, rows 1..=8, at most 64 keys".into());
         }
-        if self.strip > 16 {
-            return Err("strip must be 0..=16".into());
+        if self.strip > MAX_STRIP {
+            return Err(format!("strip must be 0..={MAX_STRIP}"));
         }
         if self.brightness > 100 {
             return Err("brightness must be 0..=100".into());

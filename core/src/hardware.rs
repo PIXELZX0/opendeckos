@@ -1,6 +1,8 @@
 use crate::device::{self, Deck};
+use image::{imageops, RgbImage};
 use crate::host::Host;
 use crate::host::{context, Layout, LogoWrite};
+use crate::profile::{Action, KeyCfg};
 use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -27,6 +29,27 @@ fn redraw(host: &Host, d: &mut Open) -> anyhow::Result<()> {
         }
         let img = host.render_cfg(profile.key(page, i), &context(&d.dev, page, i), size);
         d.deck.set_key_image(i, &img)?;
+    }
+    // The LCD strip shows what pushing each dial does.
+    if let Some((w, h)) = d.deck.touch_size() {
+        let dials = d.deck.info().dials;
+        let first = n - dials * 3;
+        let mut strip = RgbImage::new(w, h);
+        for dial in 0..dials {
+            let i = first + dial * 3 + 1;
+            let face = host.render_cfg(profile.key(page, i), &context(&d.dev, page, i), h);
+            let seg = w / dials as u32;
+            let x = dial as u32 * seg + seg.saturating_sub(h) / 2;
+            imageops::replace(&mut strip, &face, x as i64, 0);
+        }
+        d.deck.set_touch_image(&strip)?;
+    }
+    if let Some((w, h)) = d.deck.screen_size() {
+        let name = profile.pages.get(page).map(|p| p.name.clone()).unwrap_or_default();
+        let cfg = KeyCfg { index: 0, label: name, color: [0, 0, 0], icon: None, action: Action::None };
+        let mut screen = RgbImage::new(w, h);
+        imageops::replace(&mut screen, &host.render_cfg(Some(&cfg), "", h), (w.saturating_sub(h) / 2) as i64, 0);
+        d.deck.set_screen_image(&screen)?;
     }
     d.deck.flush()
 }
@@ -105,7 +128,12 @@ pub fn run(host: Arc<Host>) {
                         for (i, down) in states.iter().enumerate() {
                             let was = o.prev.get(i).copied().unwrap_or(false);
                             if *down && !was {
-                                host.press(&o.dev, i);
+                                match o.deck.page_keys().and_then(|k| k.iter().position(|k| *k == i)) {
+                                    Some(side) if host.profile(&o.dev).key(host.page(&o.dev), i).is_none() => {
+                                        host.step_page(&o.dev, if side == 0 { -1 } else { 1 });
+                                    }
+                                    _ => host.press(&o.dev, i),
+                                }
                             } else if !*down && was {
                                 host.release(&o.dev, i);
                             }
@@ -119,6 +147,9 @@ pub fn run(host: Arc<Host>) {
                         break;
                     }
                 }
+            }
+            if let Some(delta) = o.deck.take_swipe() {
+                host.step_page(&o.dev, delta);
             }
             host.set_battery(&o.dev, o.deck.battery());
             if host.logo_state(&o.dev) == Some(LogoWrite::Pending) {

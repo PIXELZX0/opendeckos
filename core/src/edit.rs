@@ -223,7 +223,7 @@ mod tests {
         assert_eq!(p.slots(), 15);
         p.strip = 3;
         assert_eq!(p.slots(), 18);
-        p.strip = 17;
+        p.strip = 25;
         assert!(p.validate().is_err());
     }
 }

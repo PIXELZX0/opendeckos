@@ -98,12 +98,46 @@ pub trait Deck: Send {
     fn battery(&self) -> Option<Battery> {
         None
     }
+    /// Size of the LCD strip above the dials (+ family).
+    fn touch_size(&self) -> Option<(u32, u32)> {
+        None
+    }
+    fn set_touch_image(&mut self, _img: &RgbImage) -> Result<()> {
+        Ok(())
+    }
+    /// Size of a small status screen (Neo).
+    fn screen_size(&self) -> Option<(u32, u32)> {
+        None
+    }
+    fn set_screen_image(&mut self, _img: &RgbImage) -> Result<()> {
+        Ok(())
+    }
+    /// Keys that page back and forth while the profile leaves them empty.
+    fn page_keys(&self) -> Option<[usize; 2]> {
+        None
+    }
+    /// A page swipe on the LCD strip since the last call (1 next, -1 previous).
+    fn take_swipe(&mut self) -> Option<isize> {
+        None
+    }
     /// Called after a batch of image updates.
     fn flush(&mut self) -> Result<()> {
         Ok(())
     }
     /// Returns the pressed state of every key, or None on timeout.
     fn read_keys(&mut self, timeout_ms: i32) -> Result<Option<Vec<bool>>>;
+}
+
+/// (usage page, usage). The libusb backend used on Linux does not report them.
+pub fn usage(d: &hidapi::DeviceInfo) -> (u16, u16) {
+    #[cfg(target_os = "linux")]
+    let u = {
+        let _ = d;
+        (0, 0)
+    };
+    #[cfg(not(target_os = "linux"))]
+    let u = (d.usage_page(), d.usage());
+    u
 }
 
 /// Try every known driver for a HID device.
@@ -116,11 +150,11 @@ pub fn open(api: &hidapi::HidApi, d: &hidapi::DeviceInfo) -> Option<Box<dyn Deck
         let dev = d.open_device(api).ok()?;
         return Some(Box::new(mirabox::MiraboxDeck::new(dev, m)));
     }
-    if au05::matches(d.vendor_id(), d.product_id(), d.usage_page()) {
+    if au05::matches(d.vendor_id(), d.product_id(), usage(d).0) {
         let dev = d.open_device(api).ok()?;
         return Some(Box::new(au05::Au05Deck::new(dev)));
     }
-    if ulanzi::matches(d.vendor_id(), d.product_id(), d.interface_number(), d.usage_page()) {
+    if ulanzi::matches(d.vendor_id(), d.product_id(), d.interface_number(), usage(d).0) {
         let dev = d.open_device(api).ok()?;
         return Some(Box::new(ulanzi::UlanziDeck::new(dev)));
     }

@@ -27,7 +27,7 @@
 <body>
 <header><span id="status">연결 안 됨</span><span id="info"></span></header>
 <main>
-  <form id="connect" hidden>
+  <form id="connect">
     <h2 style="margin:0">OpenDeck OS 호스트에 연결</h2>
     <input id="host" placeholder="주소 예: 192.168.0.10:7878" autocapitalize="off" autocorrect="off">
     <input id="token" placeholder="페어링 토큰" autocapitalize="off" autocorrect="off">
@@ -49,23 +49,29 @@ async function defaults() {
   return { host, token };
 }
 
+// The deck is shown only while the host connection is live.
+function show(connected) {
+  $("grid").hidden = !connected;
+  $("connect").hidden = connected;
+  $("status").className = connected ? "on" : "";
+  $("status").textContent = connected ? "연결됨" : "연결 안 됨";
+  if (!connected) $("info").textContent = "";
+}
+
 function connect(host, token) {
   clearTimeout(retry);
-  ws?.close();
+  if (ws) { ws.onclose = ws.onmessage = null; ws.close(); }
+  show(false);
   localStorage.host = host; localStorage.token = token;
   ws = new WebSocket(`ws://${host}/ws?token=${encodeURIComponent(token)}`);
-  ws.onopen = () => { $("status").className = "on"; $("status").textContent = "연결됨"; $("connect").hidden = true; };
   ws.onmessage = e => render(JSON.parse(e.data));
-  ws.onclose = () => {
-    $("status").className = ""; $("status").textContent = "연결 안 됨";
-    retry = setTimeout(() => connect(host, token), 2000);
-  };
+  ws.onclose = () => { show(false); retry = setTimeout(() => connect(host, token), 2000); };
 }
 
 function render(s) {
   if (s.type !== "state") return;
   const g = $("grid");
-  g.hidden = false;
+  show(true);
   const strip = s.strip || 0, gridKeys = s.cols * s.rows;
   const cols = s.cols + (strip ? 1 : 0);
   g.style.gridTemplateColumns = `repeat(${cols}, 1fr)`;
@@ -91,7 +97,8 @@ function render(s) {
 $("connect").onsubmit = e => { e.preventDefault(); connect($("host").value.trim(), $("token").value.trim()); };
 defaults().then(({ host, token }) => {
   $("host").value = host; $("token").value = token;
-  if (host && token) connect(host, token); else $("connect").hidden = false;
+  show(false);
+  if (host && token) connect(host, token);
 });
 </script>
 </body>

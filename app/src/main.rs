@@ -37,7 +37,7 @@ fn main() {
     };
     let remote = match bound {
         Some(a) => format!(
-            "Remote: port {} · token {}{}",
+            "Pairing · port {} · token {}{}",
             a.port(),
             token,
             if lan { "" } else { " · loopback only (set OPENDECK_LAN=1 for iPhone/iPad)" }

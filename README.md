@@ -20,14 +20,15 @@ A native desktop app for macOS and Windows (GPUI) drives the hardware, and an iP
 ## Supported devices
 | Device | Status |
 |---|---|
-| Elgato Stream Deck V2 / MK.2 / XL / XL V2 | Implemented; only packet encoding is unit-tested (no Elgato hardware available) |
+| Elgato Stream Deck Original / V2 / MK.2 / Mini / XL | Implemented; **not tested on hardware** (packet encoding is unit-tested) |
+| Elgato Stream Deck + / + XL | Implemented (keys, dials, LCD strip: tap = dial press, swipe = page); not tested on hardware |
+| Elgato Stream Deck Neo / Studio / Pedal | Implemented; not tested on hardware (Neo empty touch points page back/forth; Studio dial rings unsupported) |
 | Mirabox HSV293S (`5548:6670`) | **Verified on hardware** (see below). Reports key presses only |
 | Ajazz AKP153/E/R (+rev2), AKP815 | Experimental (same family as the HSV293S, based on community drivers) |
 | Ajazz AKP03/E/R (+rev2), Mirabox N3/N3EN | Experimental: 6 display keys + 3 buttons + 3 dials |
 | Ajazz AKP05/E/E Pro/CN Pro, Mirabox N4/N4E/N4 Pro, VSDInside N4, Soomfon CN003, Redragon SS552, Mars Gaming MSD-Pro, Streonor S10 Pro | Experimental: 10 display keys (5×2) + 4 dials. Dial screens and the touch bar are not drawn yet (touch areas act as dial presses) |
 | Ulanzi D200 (`2207:0019`) | Experimental: 13 keys (5×3; the bottom-right two cells are the clock window). Pages are uploaded as one ZIP |
 | Ulanzi AU05 Vibe Key (`fff1:00dd`) | **Verified on hardware** (macOS): 3 keys + knob (turn left, press, turn right). Battery level and charging show next to "Connected". Do not run Ulanzi Studio at the same time (both would get the keys). When OpenDeck OS quits, the keypad goes back to its own shortcuts within a second |
-| Elgato Original (v1) / Mini / Plus / Neo / Pedal | Not implemented |
 
 The AU05 encrypts its reports. OpenDeck OS finds the key in an installed Ulanzi Studio and checks it when the device connects;
 it can also be given with `OPENDECK_AU05_KEY`.
@@ -90,7 +91,8 @@ Profile files use these action types: `open_url`, `open_app`, `hotkey`, `run`, `
 
 ## Editor (desktop app)
 `cargo run -p opendeckos` opens it. The layout follows the Stream Deck app.
-- **Top left**: one tab per device (plus *Remote deck*). The first connected device opens by default.
+- **Settings** (home screen): update check, phone pairing details, Discord status. Hovering a deck on the home screen enlarges it.
+- **Top left**: one tab per device (plus *Remote deck* while a phone or browser is connected). The first connected device opens by default.
 - **Profile bar**: pick, add, rename or delete profiles, and list the apps that switch to the profile.
 - **Centre**: the device as it looks, each key drawn exactly as the hardware shows it. Drag keys to move them.
   Devices with dials show knobs (↺ turn left · ● press · ↻ turn right): beside the keys on the AU05, in a row below on the AKP05/N4.

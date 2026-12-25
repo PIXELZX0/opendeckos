@@ -8,7 +8,9 @@ use axum::response::{Html, IntoResponse};
 use axum::routing::get;
 use axum::Router;
 use std::collections::HashMap;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 const INDEX: &str = include_str!("../../ui/index.html");
 const EDITOR: &str = include_str!("../../ui/editor.html");
@@ -157,26 +159,48 @@ async fn send_state(sock: &mut WebSocket, host: &Host) -> bool {
     sock.send(Message::Text(json.into())).await.is_ok()
 }
 
+/// Counts a remote deck as connected for as long as its session lives.
+struct Connected(Arc<Host>);
+
+impl Connected {
+    fn new(host: Arc<Host>) -> Self {
+        host.remotes.fetch_add(1, Ordering::SeqCst);
+        Connected(host)
+    }
+}
+
+impl Drop for Connected {
+    fn drop(&mut self) {
+        self.0.remotes.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 async fn session(host: Arc<Host>, mut sock: WebSocket) {
+    let _connected = Connected::new(host.clone());
     let mut rx = host.changed.subscribe();
     if !send_state(&mut sock, &host).await {
         return;
     }
+    // A phone that sleeps or leaves Wi-Fi never closes the socket, so require signs of life.
+    let mut ping = tokio::time::interval(Duration::from_secs(4));
+    let mut seen = Instant::now();
     loop {
         tokio::select! {
             ev = rx.recv() => {
                 if matches!(ev, Err(tokio::sync::broadcast::error::RecvError::Closed)) || !send_state(&mut sock, &host).await { return }
             }
-            msg = sock.recv() => match msg {
-                Some(Ok(Message::Text(t))) => {
-                    if let Ok(v) = serde_json::from_str::<serde_json::Value>(t.as_str()) {
-                        if v["type"] == "press" {
-                            if let Some(k) = v["key"].as_u64() { host.press("", k as usize); host.release("", k as usize); }
-                        }
+            _ = ping.tick() => {
+                if seen.elapsed() > Duration::from_secs(12) || sock.send(Message::Ping(Vec::new().into())).await.is_err() { return }
+            }
+            msg = sock.recv() => {
+                let Some(Ok(msg)) = msg else { return };
+                seen = Instant::now();
+                let Message::Text(t) = msg else { continue };
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(t.as_str()) {
+                    if v["type"] == "press" {
+                        if let Some(k) = v["key"].as_u64() { host.press("", k as usize); host.release("", k as usize); }
                     }
                 }
-                Some(Ok(_)) => {}
-                _ => return,
             }
         }
     }

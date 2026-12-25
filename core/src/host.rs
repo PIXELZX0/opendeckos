@@ -1,12 +1,12 @@
 use crate::actions::{self, Outcome};
 use crate::plugins::{Catalog, Cmd};
-use crate::profile::{app_matches, Action, DeviceFile, KeyCfg, Page, Profile};
+use crate::profile::{MAX_STRIP, app_matches, Action, DeviceFile, KeyCfg, Page, Profile};
 use crate::{icons, render};
 use image::{DynamicImage, RgbImage};
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use tokio::sync::{broadcast, mpsc::UnboundedSender};
 
@@ -132,6 +132,8 @@ pub struct Host {
     /// Bumped whenever the visible state changes; the hardware loop redraws on change.
     pub version: Arc<AtomicU64>,
     pub changed: broadcast::Sender<()>,
+    /// Remote decks (phones, browsers) connected right now.
+    pub remotes: AtomicUsize,
     overlays: Mutex<HashMap<String, Overlay>>,
     catalog: Mutex<Arc<Catalog>>,
     icons: Mutex<HashMap<PathBuf, Option<Arc<DynamicImage>>>>,
@@ -156,6 +158,7 @@ impl Host {
             version: Arc::new(AtomicU64::new(1)),
             auto_icons: Arc::new(Mutex::new(HashMap::new())),
             changed: broadcast::channel(64).0,
+            remotes: AtomicUsize::new(0),
             overlays: Mutex::new(HashMap::new()),
             catalog: Mutex::new(Arc::new(Catalog::default())),
             icons: Mutex::new(HashMap::new()),
@@ -219,13 +222,13 @@ impl Host {
                 // per-device profiles keep working. Otherwise an empty profile shaped like the deck.
                 let def = self.profile("");
                 let p = if def.cols == layout.cols && def.rows == layout.rows {
-                    Profile { name: "Default".into(), strip: layout.strip.min(16), apps: vec![], ..def }
+                    Profile { name: "Default".into(), strip: layout.strip.min(MAX_STRIP), apps: vec![], ..def }
                 } else {
                     Profile {
                         name: "Default".into(),
-                        cols: layout.cols.clamp(1, 8),
+                        cols: layout.cols.clamp(1, 16),
                         rows: layout.rows.clamp(1, 8),
-                        strip: layout.strip.min(16),
+                        strip: layout.strip.min(MAX_STRIP),
                         brightness: def.brightness,
                         pages: vec![Page { name: "Home".into(), ..Default::default() }],
                         apps: vec![],
@@ -542,6 +545,12 @@ impl Host {
         for k in keys {
             self.release(dev, k);
         }
+    }
+
+    /// Show the next (`delta` 1) or previous (-1) page, wrapping around.
+    pub fn step_page(&self, dev: &str, delta: isize) {
+        let pages = self.profile(dev).pages.len().max(1) as isize;
+        self.set_page(dev, (self.page(dev) as isize + delta).rem_euclid(pages) as usize);
     }
 
     /// Show page `n` on deck `dev`. Ignored if the page does not exist.
