@@ -47,8 +47,8 @@ pub fn run(action: &Action) -> anyhow::Result<Outcome> {
         Action::NextPage | Action::PageIndicator => Ok(Outcome::NextPage),
         Action::PrevPage => Ok(Outcome::PrevPage),
         // Plugin actions are delivered to the plugin process by `Host::press`/`release`.
-        // Profile switches are done by `Host::press`, which knows the deck.
-        Action::Plugin { .. } | Action::SwitchProfile { .. } | Action::Clock | Action::Date | Action::None => Ok(Outcome::Done),
+        // Profile switches and brightness are done by `Host::press`, which knows the deck.
+        Action::Plugin { .. } | Action::Brightness { .. } | Action::SwitchProfile { .. } | Action::Clock | Action::Date | Action::None => Ok(Outcome::Done),
     }
 }
 

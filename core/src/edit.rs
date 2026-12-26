@@ -17,6 +17,7 @@ pub fn describe(a: &Action, pages: &[Page]) -> String {
         Action::OpenUrl { url } => format!("Open {url}"),
         Action::Run { command } => format!("Run {command}"),
         Action::OpenApp { app } => format!("Open app {app}"),
+        Action::Brightness { delta } => format!("Deck brightness {delta:+}%"),
         Action::Clock => "Shows the time".into(),
         Action::SwitchProfile { profile } => format!("Switch to profile {profile}"),
         Action::Date => "Shows the date".into(),

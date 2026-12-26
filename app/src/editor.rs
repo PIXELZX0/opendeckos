@@ -9,7 +9,7 @@ use opendeck_core::edit::{describe, hex_color, parse_hex_color};
 use opendeck_core::host::{context, LogoWrite};
 use opendeck_core::hotkey::{Mod, Modifier, Side};
 use opendeck_core::plugins::{Cmd, Launch};
-use opendeck_core::profile::{Action, DiscordControl, KeyCfg, Profile};
+use opendeck_core::profile::{Action, BRIGHTNESS_STEP, DiscordControl, KeyCfg, Profile};
 use opendeck_core::{discord, render, Host};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -78,6 +78,8 @@ enum Kind {
     Media(usize),
     Discord(DiscordControl),
     PageInd,
+    /// Deck brightness up (true) or down.
+    Brightness(bool),
     Clock,
     Date,
     Profile,
@@ -89,7 +91,7 @@ enum Kind {
 }
 
 /// Built-in actions as (kind, name, glyph, category).
-const BUILTINS: [(Kind, &str, &str, &str); 20] = [
+const BUILTINS: [(Kind, &str, &str, &str); 24] = [
     (Kind::Url, "Website", "↗", "System"),
     (Kind::App, "Open App", "◰", "System"),
     (Kind::Hotkey, "Hotkey", "⌘", "System"),
@@ -97,9 +99,11 @@ const BUILTINS: [(Kind, &str, &str, &str); 20] = [
     (Kind::Media(0), "Play / Pause", "⏯", "Media"),
     (Kind::Media(1), "Next Track", "⏭", "Media"),
     (Kind::Media(2), "Previous Track", "⏮", "Media"),
-    (Kind::Media(3), "Volume Up", "+", "Media"),
-    (Kind::Media(4), "Volume Down", "−", "Media"),
-    (Kind::Media(5), "Mute", "×", "Media"),
+    (Kind::Media(3), "Volume Up", "+", "Sound & Screen"),
+    (Kind::Media(4), "Volume Down", "−", "Sound & Screen"),
+    (Kind::Media(5), "Mute", "×", "Sound & Screen"),
+    (Kind::Media(6), "Screen Brighter", "☀", "Sound & Screen"),
+    (Kind::Media(7), "Screen Dimmer", "☼", "Sound & Screen"),
     (Kind::Discord(DiscordControl::Mute), "Toggle Mute", "🎙", "Discord"),
     (Kind::Discord(DiscordControl::Deafen), "Toggle Deafen", "🎧", "Discord"),
     (Kind::Discord(DiscordControl::PushToTalk), "Push to Talk", "🗣", "Discord"),
@@ -108,15 +112,17 @@ const BUILTINS: [(Kind, &str, &str, &str); 20] = [
     (Kind::Prev, "Previous Page", "←", "Navigation"),
     (Kind::PageInd, "Page Indicator", "⋯", "Navigation"),
     (Kind::Profile, "Switch Profile", "⇄", "Navigation"),
+    (Kind::Brightness(true), "Deck Brighter", "☀", "Display"),
+    (Kind::Brightness(false), "Deck Dimmer", "☼", "Display"),
     (Kind::Clock, "Clock", "◷", "Display"),
     (Kind::Date, "Date", "▦", "Display"),
 ];
 
 /// Categories of the built-in actions, in list order.
-const BUILTIN_GROUPS: [&str; 5] = ["System", "Media", "Discord", "Navigation", "Display"];
+const BUILTIN_GROUPS: [&str; 6] = ["System", "Media", "Sound & Screen", "Discord", "Navigation", "Display"];
 
 /// Hotkey names of the media actions (see `hotkey::parse`).
-const MEDIA_KEYS: [&str; 6] = ["playpause", "nexttrack", "prevtrack", "volumeup", "volumedown", "mute"];
+const MEDIA_KEYS: [&str; 8] = ["playpause", "nexttrack", "prevtrack", "volumeup", "volumedown", "mute", "brightnessup", "brightnessdown"];
 
 impl Kind {
     fn of(a: &Action) -> Kind {
@@ -127,6 +133,7 @@ impl Kind {
             Action::OpenApp { .. } => Kind::App,
             Action::Discord { control, .. } => Kind::Discord(*control),
             Action::PageIndicator => Kind::PageInd,
+            Action::Brightness { delta } => Kind::Brightness(*delta >= 0),
             Action::Clock => Kind::Clock,
             Action::SwitchProfile { .. } => Kind::Profile,
             Action::Date => Kind::Date,
@@ -150,6 +157,7 @@ impl Kind {
             Kind::Media(i) => Action::Hotkey { keys: MEDIA_KEYS[i].into() },
             Kind::Discord(control) => Action::Discord { control, keys: text.into() },
             Kind::PageInd => Action::PageIndicator,
+            Kind::Brightness(up) => Action::Brightness { delta: if up { BRIGHTNESS_STEP } else { -BRIGHTNESS_STEP } },
             Kind::Clock => Action::Clock,
             Kind::Profile => Action::SwitchProfile { profile: text.into() },
             Kind::Date => Action::Date,
@@ -1070,7 +1078,7 @@ impl Editor {
             None => KeyCfg {
                 index,
                 // These draw their own picture (favicon, app icon, glyph, page number).
-                label: if matches!(d.kind, Kind::Url | Kind::App | Kind::Media(_) | Kind::PageInd | Kind::Clock | Kind::Date) { String::new() } else { d.name.to_string() },
+                label: if matches!(d.kind, Kind::Url | Kind::App | Kind::Media(_) | Kind::PageInd | Kind::Brightness(_) | Kind::Clock | Kind::Date) { String::new() } else { d.name.to_string() },
                 color: old.as_ref().map(|k| k.color).filter(|c| *c != [0, 0, 0]).unwrap_or([32, 36, 48]),
                 icon: None,
                 action: d.kind.build(if let Kind::Discord(c) = d.kind { c.default_keys() } else { "" }, target),

@@ -12,6 +12,8 @@ pub mod host;
 pub mod plugins;
 pub mod profile;
 pub mod render;
+#[cfg(not(target_os = "macos"))]
+pub mod screen;
 pub mod server;
 
 pub use host::Host;

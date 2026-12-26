@@ -23,6 +23,8 @@ pub enum Action {
     Discord { control: DiscordControl, #[serde(default)] keys: String },
     /// Show another profile of the same deck, by name.
     SwitchProfile { profile: String },
+    /// Make the deck's screens brighter (`delta` > 0, in percent) or dimmer.
+    Brightness { delta: i8 },
     /// Display only: the local time.
     Clock,
     /// Display only: today's date.
@@ -80,6 +82,12 @@ pub struct KeyCfg {
 
 /// Most extra keys a profile holds (Stream Deck + XL: six dials, 18 keys).
 pub const MAX_STRIP: usize = 24;
+
+/// Percent one press of a Brightness key changes the screens by.
+pub const BRIGHTNESS_STEP: i8 = 10;
+
+/// Dimmest a Brightness key goes, so the deck never turns black.
+pub const MIN_BRIGHTNESS: u8 = 10;
 
 /// Key background when none was chosen.
 pub const DEFAULT_COLOR: [u8; 3] = [32, 36, 48];

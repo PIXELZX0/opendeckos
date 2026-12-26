@@ -75,11 +75,13 @@ The protocol was implemented from the public sources of [opendeck-akp153](https:
 | Website | `http`, `https` and `mailto` only. The key shows the site's `apple-touch-icon.png` or `favicon.ico`, cached in `~/.opendeckos/icon-cache/` |
 | Open App | App name (`Safari`) or path. The key shows the app's icon (macOS; not yet on Windows) |
 | Hotkey | `cmd+shift+4`, `ctrl+c`, `f1`–`f20`, arrows, etc. Use **Record** in the editor to press the shortcut instead of typing it. On macOS, letters are sent by key position so shortcuts work with any input source; sending keys needs the **Accessibility** permission (the log says so if it is missing). Try it with `opendeckd --send-hotkey "cmd+n"` |
-| Media | Play/Pause, Next Track, Previous Track, Volume Up, Volume Down, Mute (also usable as hotkey names: `playpause`, `nexttrack`, `prevtrack`, `volumeup`, `volumedown`, `mute`) |
+| Media | Play/Pause, Next Track, Previous Track (hotkey names `playpause`, `nexttrack`, `prevtrack`). Not on Linux |
+| Sound & Screen | The computer's volume (Volume Up, Volume Down, Mute) and screen brightness (Screen Brighter, Screen Dimmer). Hotkey names: `volumeup`, `volumedown`, `mute`, `brightnessup`, `brightnessdown`. Linux: volume through `wpctl`, `pactl` or `amixer`; brightness through `brightnessctl` (laptop panel) or `ddcutil` (external monitor), which must be installed. Windows: laptop panels, and external monitors with DDC/CI. macOS: sent as the keyboard's brightness keys, so only displays those keys control |
 | Run Command | A shell command on the host |
 | Go to Page / Next Page / Previous Page | Page navigation |
 | Page Indicator | Shows `current / total` and the page name; pressing it goes to the next page |
 | Switch Profile | Shows another profile of the same device, by name |
+| Deck Brighter / Deck Dimmer | Changes the deck's screen brightness by 10% (10–100%) and saves it in the profile. On the remote deck it changes every connected device. No effect on the AU05 |
 | Clock / Date | Display only. The clock updates every minute |
 | Stream Deck plugin actions | See below |
 
@@ -87,7 +89,7 @@ Keys without their own picture are drawn like the Stream Deck app: a coloured ti
 underneath. If you pick a background colour, the icon is drawn on that colour instead.
 
 Profile files use these action types: `open_url`, `open_app`, `hotkey`, `run`, `page`, `next_page`, `prev_page`,
-`page_indicator`, `switch_profile`, `clock`, `date`, `plugin`.
+`page_indicator`, `switch_profile`, `brightness` (`delta` in percent), `clock`, `date`, `plugin`.
 
 ## Editor (desktop app)
 `cargo run -p opendeckos` opens it. The layout follows the Stream Deck app.
@@ -96,7 +98,7 @@ Profile files use these action types: `open_url`, `open_app`, `hotkey`, `run`, `
 - **Profile bar**: pick, add, rename or delete profiles, and list the apps that switch to the profile.
 - **Centre**: the device as it looks, each key drawn exactly as the hardware shows it. Drag keys to move them.
   Devices with dials show knobs (↺ turn left · ● press · ↻ turn right): beside the keys on the AU05, in a row below on the AKP05/N4.
-- **Right**: actions (System, Media, Navigation, Display, and one group per installed plugin), searchable.
+- **Right**: actions (System, Media, Sound & Screen, Discord, Navigation, Display, and one group per installed plugin), searchable.
   Drag an action onto a key, or select a key and click an action.
 - **Bottom**: the selected key: title, background colour, image, and the action's settings. Plugin actions open their
   Property Inspector in the browser.

@@ -70,13 +70,16 @@ function side() {
   const exists = !!k;
   k = k || { index: sel, label: "", color: [32, 36, 48], icon: null, action: { type: "none" } };
   const a = k.action;
+  // One option per volume/screen key and brightness direction; every other shortcut is a plain "hotkey".
+  const typeOf = a => a.type === "discord" ? "discord:" + a.control : a.type === "brightness" ? "brightness:" + (a.delta < 0 ? -10 : 10)
+    : a.type === "hotkey" && ["volumeup", "volumedown", "mute", "brightnessup", "brightnessdown"].includes(a.keys) ? "hotkey:" + a.keys : a.type;
   s.innerHTML = `<h2>키 ${sel + 1}</h2>
   <label>라벨 (줄바꿈 가능)</label><input id="f_label" value="${(k.label || "").replace(/"/g, "&quot;")}">
   <label>색상</label><input id="f_color" type="color" value="${hex(k.color)}">
   <label>아이콘 이미지 경로 (선택)</label><input id="f_icon" value="${k.icon || ""}">
   <label>동작</label>
-  <select id="f_type">${[["none","없음"],["open_url","URL 열기"],["open_app","앱 열기"],["hotkey","단축키"],["run","명령 실행"],["page","페이지 이동"],["next_page","다음 페이지"],["prev_page","이전 페이지"],["page_indicator","페이지 표시"],["switch_profile","프로필 전환"],["discord:mute","Discord 마이크 끄기/켜기"],["discord:deafen","Discord 헤드셋 끄기/켜기"],["discord:push_to_talk","Discord 눌러서 말하기"],["clock","시계"],["date","날짜"]].concat(a.type === "plugin" ? [["plugin","플러그인: " + a.uuid]] : [])
-    .map(([v, t]) => `<option value="${v}" ${(a.type === "discord" ? "discord:" + a.control : a.type) === v ? "selected" : ""}>${t}</option>`).join("")}</select>
+  <select id="f_type">${[["none","없음"],["open_url","URL 열기"],["open_app","앱 열기"],["hotkey","단축키"],["run","명령 실행"],["page","페이지 이동"],["next_page","다음 페이지"],["prev_page","이전 페이지"],["page_indicator","페이지 표시"],["switch_profile","프로필 전환"],["discord:mute","Discord 마이크 끄기/켜기"],["discord:deafen","Discord 헤드셋 끄기/켜기"],["discord:push_to_talk","Discord 눌러서 말하기"],["hotkey:volumeup","소리 크게"],["hotkey:volumedown","소리 작게"],["hotkey:mute","음소거"],["hotkey:brightnessup","컴퓨터 화면 밝게"],["hotkey:brightnessdown","컴퓨터 화면 어둡게"],["brightness:10","덱 밝게"],["brightness:-10","덱 어둡게"],["clock","시계"],["date","날짜"]].concat(a.type === "plugin" ? [["plugin","플러그인: " + a.uuid]] : [])
+    .map(([v, t]) => `<option value="${v}" ${typeOf(a) === v ? "selected" : ""}>${t}</option>`).join("")}</select>
   <div id="f_extra"></div>
   <div class="bar"><button id="apply" class="save">적용</button>${exists ? '<button id="del">삭제</button>' : ""}</div>`;
   const extra = () => {
@@ -129,6 +132,7 @@ function side() {
   $("apply").onclick = () => {
     const t = $("f_type").value, v = $("f_v")?.value ?? "";
     const action = t === "open_url" ? { type: t, url: v } : t === "hotkey" ? { type: t, keys: v } : t === "open_app" ? { type: t, app: v } : t === "switch_profile" ? { type: t, profile: v }
+      : t.startsWith("hotkey:") ? { type: "hotkey", keys: t.slice(7) } : t.startsWith("brightness:") ? { type: "brightness", delta: +t.slice(11) }
       : t.startsWith("discord:") ? { type: "discord", control: t.slice(8), keys: v } : t === "run" ? { type: t, command: v } : t === "page" ? { type: t, page: +v } : t === "plugin" ? a : { type: ["next_page", "prev_page", "page_indicator", "clock", "date"].includes(t) ? t : "none" };
     const nk = { index: sel, label: $("f_label").value, color: rgb($("f_color").value), icon: $("f_icon").value || null, action };
     const keys = profile.pages[page].keys.filter(x => x.index !== sel); keys.push(nk);

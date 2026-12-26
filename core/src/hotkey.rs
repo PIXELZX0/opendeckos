@@ -72,6 +72,9 @@ pub enum Named {
     VolumeUp,
     VolumeDown,
     Mute,
+    /// Brightness of the computer's screen.
+    BrightnessUp,
+    BrightnessDown,
     PlayPause,
     NextTrack,
     PrevTrack,
@@ -115,6 +118,8 @@ pub fn parse(s: &str) -> Result<HotKey, String> {
             "volumeup" | "volup" => Named::VolumeUp,
             "volumedown" | "voldown" => Named::VolumeDown,
             "mute" => Named::Mute,
+            "brightnessup" => Named::BrightnessUp,
+            "brightnessdown" => Named::BrightnessDown,
             "playpause" | "play" => Named::PlayPause,
             "nexttrack" | "next" => Named::NextTrack,
             "prevtrack" | "prev" | "previous" => Named::PrevTrack,
@@ -185,13 +190,18 @@ pub fn send(hk: &HotKey) -> anyhow::Result<()> {
 impl HotKey {
     /// Media keys act once; holding them means nothing.
     pub fn is_media(&self) -> bool {
-        matches!(self.key, Named::VolumeUp | Named::VolumeDown | Named::Mute | Named::PlayPause | Named::NextTrack | Named::PrevTrack)
+        matches!(self.key, Named::VolumeUp | Named::VolumeDown | Named::Mute | Named::BrightnessUp | Named::BrightnessDown | Named::PlayPause | Named::NextTrack | Named::PrevTrack)
     }
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub fn send_phase(hk: &HotKey, phase: Phase) -> anyhow::Result<()> {
     use enigo::{Direction, Enigo, Key, Keyboard, Settings};
+    // Windows has no brightness key to send.
+    #[cfg(target_os = "windows")]
+    if let Named::BrightnessUp | Named::BrightnessDown = hk.key {
+        return crate::screen::key(hk.key == Named::BrightnessUp, phase);
+    }
     // A held shortcut must outlive this Enigo: by default dropping it lets go of every key it pressed.
     let settings = Settings { release_keys_when_dropped: phase != Phase::Down, ..Settings::default() };
     let mut e = Enigo::new(&settings).map_err(|err| match err {
@@ -225,6 +235,12 @@ pub fn send_phase(hk: &HotKey, phase: Phase) -> anyhow::Result<()> {
         Named::VolumeUp => Key::VolumeUp,
         Named::VolumeDown => Key::VolumeDown,
         Named::Mute => Key::VolumeMute,
+        #[cfg(target_os = "macos")]
+        Named::BrightnessUp => Key::BrightnessUp,
+        #[cfg(target_os = "macos")]
+        Named::BrightnessDown => Key::BrightnessDown,
+        #[cfg(target_os = "windows")]
+        Named::BrightnessUp | Named::BrightnessDown => unreachable!("handled above"),
         Named::PlayPause => Key::MediaPlayPause,
         Named::NextTrack => Key::MediaNextTrack,
         Named::PrevTrack => Key::MediaPrevTrack,
@@ -306,9 +322,36 @@ fn char_key(c: char) -> enigo::Key {
     enigo::Key::Unicode(c)
 }
 
+/// Linux: no key injection, but the volume and brightness keys work through command line tools.
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-pub fn send_phase(_: &HotKey, _: Phase) -> anyhow::Result<()> {
-    anyhow::bail!("hotkey actions are supported on macOS and Windows only")
+pub fn send_phase(hk: &HotKey, phase: Phase) -> anyhow::Result<()> {
+    if let Named::BrightnessUp | Named::BrightnessDown = hk.key {
+        return crate::screen::key(hk.key == Named::BrightnessUp, phase);
+    }
+    let tools = volume_commands(&hk.key)
+        .ok_or_else(|| anyhow::anyhow!("on Linux only the volume and brightness keys (volumeup, volumedown, mute, brightnessup, brightnessdown) can be sent"))?;
+    if phase == Phase::Up {
+        return Ok(());
+    }
+    for cmd in tools {
+        let mut parts = cmd.split(' ');
+        let ran = std::process::Command::new(parts.next().unwrap_or_default()).args(parts).output();
+        if ran.is_ok_and(|o| o.status.success()) {
+            return Ok(());
+        }
+    }
+    anyhow::bail!("changing the volume needs wpctl (PipeWire), pactl (PulseAudio) or amixer (ALSA)")
+}
+
+/// Commands that do a volume key's job, best first: PipeWire, PulseAudio, plain ALSA.
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn volume_commands(key: &Named) -> Option<[&'static str; 3]> {
+    Some(match key {
+        Named::VolumeUp => ["wpctl set-volume -l 1.0 @DEFAULT_AUDIO_SINK@ 5%+", "pactl set-sink-volume @DEFAULT_SINK@ +5%", "amixer -q set Master 5%+"],
+        Named::VolumeDown => ["wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-", "pactl set-sink-volume @DEFAULT_SINK@ -5%", "amixer -q set Master 5%-"],
+        Named::Mute => ["wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle", "pactl set-sink-mute @DEFAULT_SINK@ toggle", "amixer -q set Master toggle"],
+        _ => return None,
+    })
 }
 
 #[cfg(test)]
@@ -332,6 +375,7 @@ mod tests {
         assert_eq!(parse("alt+pagedown").unwrap().key, Named::PageDown);
         assert_eq!(parse("f20").unwrap().key, Named::F(20));
         assert_eq!(parse("volumeup").unwrap().key, Named::VolumeUp);
+        assert_eq!(parse("BrightnessDown").unwrap().key, Named::BrightnessDown);
         assert_eq!(parse("left").unwrap().key, Named::Left);
         assert_eq!(parse("return").unwrap().key, Named::Enter);
         assert_eq!(parse("ralt").unwrap().key, Named::Mod((Modifier::Alt, Side::Right)));

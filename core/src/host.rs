@@ -1,6 +1,6 @@
 use crate::actions::{self, Outcome};
 use crate::plugins::{Catalog, Cmd};
-use crate::profile::{MAX_STRIP, app_matches, Action, DeviceFile, KeyCfg, Page, Profile};
+use crate::profile::{MAX_STRIP, MIN_BRIGHTNESS, app_matches, Action, DeviceFile, KeyCfg, Page, Profile};
 use crate::{icons, render};
 use image::{DynamicImage, RgbImage};
 use serde::Serialize;
@@ -497,6 +497,14 @@ impl Host {
             }
             return;
         }
+        if let Action::Brightness { delta } = action {
+            // The remote deck has no backlight of its own: its keys dim the connected decks.
+            let decks = if dev.is_empty() { self.devices() } else { vec![dev.to_string()] };
+            for d in decks {
+                self.step_brightness(&d, delta);
+            }
+            return;
+        }
         // Shortcuts stay down while the key is held (push-to-talk, hold-to-scroll...).
         if let Action::Hotkey { keys } | Action::Discord { keys, .. } = &action {
             if keys.trim().is_empty() {
@@ -545,6 +553,24 @@ impl Host {
         for k in keys {
             self.release(dev, k);
         }
+    }
+
+    /// Change the brightness of `dev`'s active profile by `delta` percent and save it.
+    pub fn step_brightness(&self, dev: &str, delta: i8) {
+        let mut decks = self.decks.lock().unwrap();
+        let Some(d) = decks.get_mut(dev) else { return };
+        let a = d.active;
+        let b = &mut d.profiles[a].brightness;
+        let new = (*b as i16 + delta as i16).clamp(MIN_BRIGHTNESS as i16, 100) as u8;
+        if *b == new {
+            return;
+        }
+        *b = new;
+        if let Err(e) = self.persist(dev, d) {
+            eprintln!("{e}");
+        }
+        drop(decks);
+        self.notify();
     }
 
     /// Show the next (`delta` 1) or previous (-1) page, wrapping around.
@@ -865,6 +891,27 @@ mod tests {
         assert_eq!(h.page(""), 0);
         h.set_page("", 99); // ignored
         assert_eq!(h.page(""), 0);
+    }
+    #[test]
+    fn brightness_keys() {
+        let h = Host::new(Profile::default(), "t".into());
+        h.add_device("D", Layout { cols: 5, rows: 3, strip: 0, dials: 0, lcd: None });
+        for dev in ["", "D"] {
+            let mut p = h.profile(dev);
+            p.pages[0].keys[0].action = Action::Brightness { delta: 10 };
+            p.pages[0].keys[1].action = Action::Brightness { delta: -10 };
+            h.set_profile(dev, p).unwrap();
+        }
+        h.press("D", 0);
+        assert_eq!((h.profile("D").brightness, h.profile("").brightness), (80, 70));
+        (0..5).for_each(|_| h.press("D", 0));
+        assert_eq!(h.profile("D").brightness, 100);
+        (0..20).for_each(|_| h.press("D", 1));
+        assert_eq!(h.profile("D").brightness, MIN_BRIGHTNESS, "never black");
+        // From the remote deck: changes the connected decks.
+        h.set_devices(vec!["D".into()]);
+        h.press("", 0);
+        assert_eq!((h.profile("D").brightness, h.profile("").brightness), (MIN_BRIGHTNESS + 10, 70));
     }
     #[test]
     fn app_pages() {
