@@ -1,5 +1,5 @@
 //! Profile editing operations shared by every editor (GPUI, web). Pure and tested.
-use crate::profile::{Action, KeyCfg, Page, Profile};
+use crate::profile::{Action, DialControl, KeyCfg, Page, Profile};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Hit {
@@ -18,6 +18,17 @@ pub fn describe(a: &Action, pages: &[Page]) -> String {
         Action::Run { command } => format!("Run {command}"),
         Action::OpenApp { app } => format!("Open app {app}"),
         Action::Brightness { delta } => format!("Deck brightness {delta:+}%"),
+        Action::Dial { control, keys } => match control {
+            DialControl::Volume => "Dial: volume; press to mute".into(),
+            DialControl::ScreenBrightness => "Dial: computer screen brightness; press for full brightness".into(),
+            DialControl::DeckBrightness => "Dial: deck brightness; press to switch between dim and full".into(),
+            DialControl::Media => "Dial: previous / next track; press to play or pause".into(),
+            DialControl::Pages => "Dial: previous / next page; press for the first page".into(),
+            DialControl::Keys => {
+                let [l, p, r] = keys.each_ref().map(|k| if k.trim().is_empty() { "nothing" } else { k.trim() });
+                format!("Dial: left {l}, press {p}, right {r}")
+            }
+        },
         Action::Clock => "Shows the time".into(),
         Action::SwitchProfile { profile } => format!("Switch to profile {profile}"),
         Action::Date => "Shows the date".into(),

@@ -38,10 +38,18 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleVersion</key><string>$VER</string>
   <key>LSMinimumSystemVersion</key><string>11.0</string>
   <key>NSHighResolutionCapable</key><true/>
+  <key>NSAppleEventsUsageDescription</key><string>Shows the track playing in Spotify or Music on your deck.</string>
 </dict></plist>
 PLIST
 if [ -n "$SIGN_IDENTITY" ]; then
-  codesign --force --options runtime --timestamp -s "$SIGN_IDENTITY" "$APP"
+  # The hardened runtime blocks asking Spotify and Music for the playing track without this.
+  ENT=$(mktemp)
+  cat > "$ENT" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict><key>com.apple.security.automation.apple-events</key><true/></dict></plist>
+PLIST
+  codesign --force --options runtime --timestamp --entitlements "$ENT" -s "$SIGN_IDENTITY" "$APP"
 else
   codesign --force -s - "$APP" 2>/dev/null || true
 fi

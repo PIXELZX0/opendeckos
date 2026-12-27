@@ -167,8 +167,25 @@ fn resolve_image(dir: &Path, rel: &str) -> Option<PathBuf> {
     ["@2x.png", ".png", ".svg", "@2x.jpg", ".jpg", ".gif"].iter().map(|ext| PathBuf::from(format!("{s}{ext}"))).find(|p| p.is_file())
 }
 
+const PROTECTED: &str = "copy-protected by the Elgato Marketplace: only Elgato's Stream Deck app can run it";
+
+/// True if a program or script file starts like neither, as encrypted files do.
+fn scrambled(path: &Path) -> bool {
+    use std::io::Read;
+    let mut b = vec![];
+    if std::fs::File::open(path).and_then(|f| f.take(4096).read_to_end(&mut b)).is_err() || b.is_empty() {
+        return false; // missing: reported when it is started
+    }
+    // Windows, Linux and macOS (thin both ways, universal) programs.
+    let program = [&b"MZ"[..], b"\x7fELF", b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe", b"\xca\xfe\xba\xbe"].iter().any(|m| b.starts_with(m));
+    // The cut at 4096 bytes may split a character, which is not an error (`error_len` is None).
+    let text = !b.contains(&0) && std::str::from_utf8(&b).map_or_else(|e| e.error_len().is_none(), |_| true);
+    !program && !text
+}
+
 fn load_plugin(dir: &Path) -> anyhow::Result<PluginDef> {
-    let raw = std::fs::read_to_string(dir.join("manifest.json"))?;
+    let raw = std::fs::read(dir.join("manifest.json"))?;
+    let raw = String::from_utf8(raw).map_err(|_| anyhow::anyhow!(PROTECTED))?;
     let m: Manifest = serde_json::from_str(raw.trim_start_matches('\u{feff}'))?;
     let folder = dir.file_name().unwrap_or_default().to_string_lossy();
     let uuid = m.uuid.clone().unwrap_or_else(|| folder.trim_end_matches(".sdPlugin").to_string());
@@ -188,7 +205,9 @@ fn load_plugin(dir: &Path) -> anyhow::Result<PluginDef> {
         None => Launch::Unsupported("no CodePath for this OS".into()),
         Some(c) => {
             let lower = c.to_ascii_lowercase();
-            if lower.ends_with(".html") || lower.ends_with(".htm") {
+            if scrambled(&dir.join(&c)) {
+                Launch::Unsupported(PROTECTED.into())
+            } else if lower.ends_with(".html") || lower.ends_with(".htm") {
                 Launch::Unsupported("HTML plugins need the Stream Deck app's built-in browser".into())
             } else if m.nodejs.is_some() || [".js", ".mjs", ".cjs"].iter().any(|e| lower.ends_with(e)) {
                 Launch::Node(dir.join(c))
@@ -248,7 +267,10 @@ pub fn install(src: &Path, plugins_dir: &Path) -> anyhow::Result<PathBuf> {
                 .find(|p| p.join("manifest.json").is_file())
                 .ok_or_else(|| anyhow::anyhow!("no *.sdPlugin folder with manifest.json inside"))?
         };
-        load_plugin(&found)?; // validate before replacing an existing install
+        // Validate before replacing an existing install.
+        if let Launch::Unsupported(why) = load_plugin(&found)?.launch {
+            anyhow::ensure!(why != PROTECTED, PROTECTED);
+        }
         let dst = plugins_dir.join(found.file_name().unwrap_or_default());
         // Keep the old install until the new one is in place.
         let bak = plugins_dir.join(format!(".old-{}", std::process::id()));
@@ -826,6 +848,22 @@ mod tests {
         let got = install(&d, &dst).unwrap();
         assert!(got.join("manifest.json").is_file());
         assert_eq!(Catalog::scan(&dst).plugins.len(), 1);
+        let _ = std::fs::remove_dir_all(d.parent().unwrap());
+    }
+
+    #[test]
+    fn refuses_protected() {
+        let d = fixture("drm");
+        let dst = d.parent().unwrap().join("installed");
+        std::fs::create_dir_all(d.join("bin")).unwrap();
+        let code = d.join("bin/plugin.js");
+        std::fs::write(&code, "// 한글 ".repeat(1000)).unwrap();
+        install(&d, &dst).unwrap();
+        std::fs::write(&code, [0x91, 0x00, 0xff, 0x13]).unwrap();
+        assert!(install(&d, &dst).unwrap_err().to_string().contains("copy-protected"));
+        std::fs::write(d.join("manifest.json"), [0x91, 0x00, 0xff, 0x13]).unwrap();
+        assert!(install(&d, &dst).unwrap_err().to_string().contains("copy-protected"));
+        assert_eq!(Catalog::scan(&dst).plugins.len(), 1, "the working install stays");
         let _ = std::fs::remove_dir_all(d.parent().unwrap());
     }
 

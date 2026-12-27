@@ -91,29 +91,171 @@ fn draw_vector_text(img: &mut RgbImage, fonts: &'static [fontdue::Font], text: &
     let mut y = if bottom { size - block - size * 0.04 } else { (size - block) / 2.0 } + offset as f32;
     for line in lines {
         let w: f32 = line.chars().map(|c| font_for(fonts, c).metrics(c, px).advance_width).sum();
-        let mut x = (size - w) / 2.0 + offset as f32;
+        let x = (size - w) / 2.0 + offset as f32;
         let baseline = y + px;
-        for c in line.chars() {
-            let (m, bitmap) = font_for(fonts, c).rasterize(c, px);
-            let gx = (x + m.xmin as f32).round() as i32;
-            let gy = (baseline - m.height as f32 - m.ymin as f32).round() as i32;
-            for by in 0..m.height {
-                for bx in 0..m.width {
-                    let a = bitmap[by * m.width + bx] as f32 / 255.0;
-                    let (tx, ty) = (gx + bx as i32, gy + by as i32);
-                    if a > 0.0 && tx >= 0 && ty >= 0 && (tx as u32) < img.width() && (ty as u32) < img.height() {
-                        let px_ref = img.get_pixel_mut(tx as u32, ty as u32);
-                        for (c, f) in px_ref.0.iter_mut().zip(fg) {
-                            *c = (*c as f32 * (1.0 - a) + f as f32 * a) as u8;
-                        }
-                    }
-                }
-            }
-            x += m.advance_width;
-        }
+        draw_run(img, fonts, &line, x, baseline, px, fg);
         y += line_h;
     }
 }
+
+/// Draw one line of text starting at `x` on `baseline`.
+fn draw_run(img: &mut RgbImage, fonts: &'static [fontdue::Font], line: &str, mut x: f32, baseline: f32, px: f32, fg: [u8; 3]) {
+    for c in line.chars() {
+        let (m, bitmap) = font_for(fonts, c).rasterize(c, px);
+        let gx = (x + m.xmin as f32).round() as i32;
+        let gy = (baseline - m.height as f32 - m.ymin as f32).round() as i32;
+        for by in 0..m.height {
+            for bx in 0..m.width {
+                blend(img, gx + bx as i32, gy + by as i32, fg, bitmap[by * m.width + bx] as f32 / 255.0);
+            }
+        }
+        x += m.advance_width;
+    }
+}
+
+/// Paint `fg` over a pixel with opacity `a`; outside the picture nothing happens.
+fn blend(img: &mut RgbImage, x: i32, y: i32, fg: [u8; 3], a: f32) {
+    if a > 0.0 && x >= 0 && y >= 0 && (x as u32) < img.width() && (y as u32) < img.height() {
+        for (c, f) in img.get_pixel_mut(x as u32, y as u32).0.iter_mut().zip(fg) {
+            *c = (*c as f32 * (1.0 - a) + f as f32 * a) as u8;
+        }
+    }
+}
+
+/// What a dial's part of the LCD strip shows.
+pub struct DialFace<'a> {
+    pub color: [u8; 3],
+    /// Filled part of the level bar.
+    pub accent: [u8; 3],
+    pub icon: Option<&'a DynamicImage>,
+    pub title: &'a str,
+    pub value: &'a str,
+    /// 0..=1; no bar without it.
+    pub level: Option<f32>,
+}
+
+/// Icon on the left, title over value on the right, level bar along the bottom.
+pub fn dial_face(f: &DialFace, w: u32, h: u32) -> RgbImage {
+    let mut img = RgbImage::from_pixel(w, h, Rgb(f.color));
+    let (wf, hf) = (w as f32, h as f32);
+    let fg = if luma(f.color) > 140.0 { [0, 0, 0] } else { [255, 255, 255] };
+    let mix = |a: f32| [0, 1, 2].map(|i| (f.color[i] as f32 * (1.0 - a) + fg[i] as f32 * a) as u8);
+    // Everything moves down to the middle when there is no bar.
+    let top = if f.level.is_some() { 0.0 } else { hf * 0.11 };
+    let edge = (hf * 0.7) as u32;
+    if let Some(pic) = f.icon {
+        let pic = pic.resize(edge, edge, imageops::FilterType::Triangle).to_rgba8();
+        let (ox, oy) = ((edge - pic.width()) / 2, (edge - pic.height()) / 2 + (hf * 0.04 + top) as u32);
+        for (x, y, p) in pic.enumerate_pixels() {
+            blend(&mut img, (x + ox) as i32, (y + oy) as i32, [p.0[0], p.0[1], p.0[2]], p.0[3] as f32 / 255.0);
+        }
+    }
+    let x = if f.icon.is_some() { hf * 0.7 } else { hf * 0.1 };
+    let title = f.title.replace('\n', " ");
+    if f.value.is_empty() {
+        draw_fitted(&mut img, &title, x, hf * 0.47 + top, hf * 0.22, fg);
+    } else {
+        draw_fitted(&mut img, &title, x, hf * 0.27 + top, hf * 0.17, mix(0.7));
+        draw_fitted(&mut img, f.value, x, hf * 0.62 + top, hf * 0.32, fg);
+    }
+    if let Some(level) = f.level {
+        // A capsule: opacity from the distance to its centre line, so the ends are round and smooth.
+        let (r, y, x0, x1) = (hf * 0.04, hf * 0.86, hf * 0.12, wf - hf * 0.12);
+        let mut bar = |to: f32, c: [u8; 3]| {
+            for py in (y - r - 1.0) as i32..=(y + r + 1.0) as i32 {
+                for px in 0..w as i32 {
+                    let (cx, cy) = (px as f32 + 0.5, py as f32 + 0.5);
+                    let d = (cx - cx.clamp(x0, to)).hypot(cy - y);
+                    blend(&mut img, px, py, c, (r + 0.5 - d).clamp(0.0, 1.0));
+                }
+            }
+        };
+        bar(x1, mix(0.22));
+        if level > 0.0 {
+            bar(x0 + (x1 - x0) * level.min(1.0), f.accent);
+        }
+    }
+    img
+}
+
+/// The playing track: cover on the left (dimmed with a pause sign while paused), then the title on up to
+/// two lines over a smaller line, normally the artist.
+pub fn media_face(color: [u8; 3], cover: Option<&DynamicImage>, title: &str, small: &str, playing: bool, w: u32, h: u32) -> RgbImage {
+    let mut img = RgbImage::from_pixel(w, h, Rgb(color));
+    let hf = h as f32;
+    let fg = if luma(color) > 140.0 { [0, 0, 0] } else { [255, 255, 255] };
+    let (edge, pad) = ((hf * 0.76) as u32, (hf * 0.12) as u32);
+    let mut x = hf * 0.1;
+    if let Some(pic) = cover {
+        let pic = pic.resize_to_fill(edge, edge, imageops::FilterType::Triangle).to_rgba8();
+        for (px, py, p) in pic.enumerate_pixels() {
+            let (tx, ty) = ((px + pad) as i32, (py + pad) as i32);
+            blend(&mut img, tx, ty, [p.0[0], p.0[1], p.0[2]], p.0[3] as f32 / 255.0);
+            if !playing {
+                let (cx, cy) = ((px as f32 + 0.5) / edge as f32 - 0.5, (py as f32 + 0.5) / edge as f32 - 0.5);
+                let sign = (0.05..0.14).contains(&cx.abs()) && cy.abs() < 0.17;
+                blend(&mut img, tx, ty, if sign { [255; 3] } else { [0; 3] }, if sign { 1.0 } else { 0.55 });
+            }
+        }
+        x = hf * 0.97;
+    }
+    let fonts = fonts();
+    if fonts.is_empty() {
+        return img;
+    }
+    let (px, small_px) = (hf * 0.18, hf * 0.145);
+    let title = title.replace('\n', " ");
+    let mut first = wrap(fonts, &title, px, w as f32 - x - hf * 0.06).into_iter().next().unwrap_or_default();
+    let mut rest = title[first.len()..].to_string();
+    // Break between words where the line has a space.
+    if let Some(space) = first.rfind(' ').filter(|_| !rest.is_empty() && !rest.starts_with(' ')) {
+        rest = title[space..].to_string();
+        first.truncate(space);
+    }
+    let lines: Vec<&str> = [first.trim(), rest.trim()].into_iter().filter(|l| !l.is_empty()).collect();
+    let gap = hf * 0.23;
+    let small = small.replace('\n', " ");
+    let block = gap * lines.len() as f32 + if small.is_empty() { 0.0 } else { gap * 0.9 };
+    let mut y = (hf - block) / 2.0 + px;
+    for l in lines {
+        draw_cut(&mut img, l, x, y, px, fg);
+        y += gap;
+    }
+    let dim = [0, 1, 2].map(|i| (color[i] as f32 * 0.35 + fg[i] as f32 * 0.65) as u8);
+    draw_cut(&mut img, &small, x, y, small_px, dim);
+    img
+}
+
+fn line_width(text: &str, px: f32) -> f32 {
+    text.chars().map(|c| font_for(fonts(), c).metrics(c, px).advance_width).sum()
+}
+
+/// Space for a line that starts at `x`, up to a small margin at the right edge.
+fn line_room(img: &RgbImage, x: f32) -> f32 {
+    img.width() as f32 - x - img.height() as f32 * 0.06
+}
+
+/// One line from `x` to the right edge: shrunk a little when too long, then cut with "…".
+fn draw_fitted(img: &mut RgbImage, text: &str, x: f32, baseline: f32, px: f32, fg: [u8; 3]) {
+    if fonts().is_empty() {
+        return;
+    }
+    let (max, full) = (line_room(img, x), line_width(text, px));
+    draw_cut(img, text, x, baseline, if full > max { px * (max / full).max(0.7) } else { px }, fg);
+}
+
+/// One line from `x`, cut with "…" at the right edge.
+fn draw_cut(img: &mut RgbImage, text: &str, x: f32, baseline: f32, px: f32, fg: [u8; 3]) {
+    let max = line_room(img, x);
+    let mut text = text.to_string();
+    // The tolerance keeps rounding from cutting a text that was just shrunk to fit.
+    while line_width(&text, px) > max * 1.01 && text.chars().count() > 1 {
+        let keep = text.trim_end_matches('…').chars().count().saturating_sub(1);
+        text = text.chars().take(keep).chain(['…']).collect();
+    }
+    draw_run(img, fonts(), &text, x, baseline, px, fg);
+}
+
 
 
 fn luma(c: [u8; 3]) -> f32 {
@@ -303,6 +445,24 @@ mod tests {
         let svg = "data:image/svg+xml;charset=utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 4 4'%3E%3Crect width='4' height='4' fill='%2300ff00'/%3E%3C/svg%3E";
         assert_eq!(decode_data_url(svg).unwrap().to_rgb8().get_pixel(72, 72).0, [0, 255, 0]);
         assert!(decode_data_url("not a data url").is_none());
+    }
+    #[test]
+    fn dial_faces() {
+        let face = |title, level| dial_face(&DialFace { color: [0, 0, 0], accent: [255, 0, 0], icon: None, title, value: "50%", level }, 200, 100);
+        let img = face("Volume", Some(0.5));
+        assert_eq!(img.dimensions(), (200, 100));
+        assert_eq!(img.get_pixel(40, 86).0, [255, 0, 0], "filled half");
+        assert!(img.get_pixel(160, 86).0[0] < 100 && img.get_pixel(160, 86).0[1] > 0, "empty half");
+        assert_eq!(face("Volume", None).get_pixel(40, 86).0, [0, 0, 0], "no bar");
+        // Too long: cut before the right edge; tiny pictures don't panic.
+        let img = face(&"긴 제목 ".repeat(20), Some(2.0));
+        assert!((0..60).all(|y| img.get_pixel(198, y).0 == [0, 0, 0]));
+        dial_face(&DialFace { color: [255; 3], accent: [0; 3], icon: None, title: "", value: "x", level: Some(0.0) }, 8, 4);
+        for t in ["", " ", "a", "두 줄이 넘는 아주 긴 노래 제목입니다 정말로", "Supercalifragilisticexpialidocious"] {
+            let img = media_face([0; 3], None, t, t, false, 200, 100);
+            assert!((0..100).all(|y| img.get_pixel(199, y).0 == [0, 0, 0]));
+            media_face([0; 3], None, t, t, true, 8, 4);
+        }
     }
     #[test]
     fn picture_and_flash() {

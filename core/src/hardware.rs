@@ -14,6 +14,18 @@ struct Open {
     deck: Box<dyn Deck>,
     prev: Vec<bool>,
     drawn: u64,
+    /// Last picture sent per key and to the LCD strip (`usize::MAX`), on decks with a strip: turning a
+    /// dial changes little, so only that is encoded and sent again.
+    sent: HashMap<usize, RgbImage>,
+}
+
+/// True if `img` is new for `slot`, and remembers it.
+fn fresh(sent: &mut HashMap<usize, RgbImage>, slot: usize, img: &RgbImage) -> bool {
+    let new = sent.get(&slot) != Some(img);
+    if new {
+        sent.insert(slot, img.clone());
+    }
+    new
 }
 
 fn redraw(host: &Host, d: &mut Open) -> anyhow::Result<()> {
@@ -28,21 +40,24 @@ fn redraw(host: &Host, d: &mut Open) -> anyhow::Result<()> {
             continue;
         }
         let img = host.render_cfg(profile.key(page, i), &context(&d.dev, page, i), size);
-        d.deck.set_key_image(i, &img)?;
+        if d.deck.touch_size().is_none() || fresh(&mut d.sent, i, &img) {
+            d.deck.set_key_image(i, &img)?;
+        }
     }
-    // The LCD strip shows what pushing each dial does.
+    // Each dial's part of the LCD strip shows its dial action, or else what pushing the dial does.
     if let Some((w, h)) = d.deck.touch_size() {
         let dials = d.deck.info().dials;
         let first = n - dials * 3;
         let mut strip = RgbImage::new(w, h);
         for dial in 0..dials {
             let i = first + dial * 3 + 1;
-            let face = host.render_cfg(profile.key(page, i), &context(&d.dev, page, i), h);
             let seg = w / dials as u32;
-            let x = dial as u32 * seg + seg.saturating_sub(h) / 2;
-            imageops::replace(&mut strip, &face, x as i64, 0);
+            let face = host.render_strip(profile.key(page, i), &context(&d.dev, page, i), seg, h);
+            imageops::replace(&mut strip, &face, (dial as u32 * seg) as i64, 0);
         }
-        d.deck.set_touch_image(&strip)?;
+        if fresh(&mut d.sent, usize::MAX, &strip) {
+            d.deck.set_touch_image(&strip)?;
+        }
     }
     if let Some((w, h)) = d.deck.screen_size() {
         let name = profile.pages.get(page).map(|p| p.name.clone()).unwrap_or_default();
@@ -80,6 +95,10 @@ pub fn run(host: Arc<Host>) {
         Ok(a) => a,
         Err(e) => return eprintln!("HID unavailable: {e}"),
     };
+    let levels = host.clone();
+    std::thread::spawn(move || crate::levels::watch(levels));
+    let media = host.clone();
+    std::thread::spawn(move || crate::media::watch(media));
     let mut open: HashMap<String, Open> = HashMap::new();
     let mut last_scan = Instant::now() - Duration::from_secs(60);
     let mut minute = crate::clock::now().minute;
@@ -103,7 +122,7 @@ pub fn run(host: Arc<Host>) {
                     eprintln!("connected: {} {}{}", i.vendor, i.name, if i.experimental { " (experimental)" } else { "" });
                     let dev = deck_id(i);
                     host.add_device(&dev, Layout { cols: i.cols, rows: i.rows, strip: i.keys - i.grid_keys, dials: i.dials, lcd: i.lcd });
-                    let mut o = Open { dev, prev: vec![false; i.keys], deck, drawn: 0 };
+                    let mut o = Open { dev, prev: vec![false; i.keys], deck, drawn: 0, sent: HashMap::new() };
                     if let Err(e) = redraw(&host, &mut o) {
                         eprintln!("initial draw failed: {e:#}");
                         continue;

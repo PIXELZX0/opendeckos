@@ -322,34 +322,38 @@ fn char_key(c: char) -> enigo::Key {
     enigo::Key::Unicode(c)
 }
 
-/// Linux: no key injection, but the volume and brightness keys work through command line tools.
+/// Linux: no key injection, but the media, volume and brightness keys work through command line tools.
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub fn send_phase(hk: &HotKey, phase: Phase) -> anyhow::Result<()> {
     if let Named::BrightnessUp | Named::BrightnessDown = hk.key {
         return crate::screen::key(hk.key == Named::BrightnessUp, phase);
     }
-    let tools = volume_commands(&hk.key)
-        .ok_or_else(|| anyhow::anyhow!("on Linux only the volume and brightness keys (volumeup, volumedown, mute, brightnessup, brightnessdown) can be sent"))?;
+    let tools = media_commands(&hk.key)
+        .ok_or_else(|| anyhow::anyhow!("on Linux only the media, volume and brightness keys (playpause, nexttrack, prevtrack, volumeup, volumedown, mute, brightnessup, brightnessdown) can be sent"))?;
     if phase == Phase::Up {
         return Ok(());
     }
-    for cmd in tools {
+    for cmd in tools.iter() {
         let mut parts = cmd.split(' ');
         let ran = std::process::Command::new(parts.next().unwrap_or_default()).args(parts).output();
         if ran.is_ok_and(|o| o.status.success()) {
             return Ok(());
         }
     }
+    anyhow::ensure!(tools.len() > 1, "media keys need playerctl and a running player");
     anyhow::bail!("changing the volume needs wpctl (PipeWire), pactl (PulseAudio) or amixer (ALSA)")
 }
 
-/// Commands that do a volume key's job, best first: PipeWire, PulseAudio, plain ALSA.
+/// Commands that do a media key's job, best first. Volume: PipeWire, PulseAudio, plain ALSA.
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-fn volume_commands(key: &Named) -> Option<[&'static str; 3]> {
+fn media_commands(key: &Named) -> Option<&'static [&'static str]> {
     Some(match key {
-        Named::VolumeUp => ["wpctl set-volume -l 1.0 @DEFAULT_AUDIO_SINK@ 5%+", "pactl set-sink-volume @DEFAULT_SINK@ +5%", "amixer -q set Master 5%+"],
-        Named::VolumeDown => ["wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-", "pactl set-sink-volume @DEFAULT_SINK@ -5%", "amixer -q set Master 5%-"],
-        Named::Mute => ["wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle", "pactl set-sink-mute @DEFAULT_SINK@ toggle", "amixer -q set Master toggle"],
+        Named::VolumeUp => &["wpctl set-volume -l 1.0 @DEFAULT_AUDIO_SINK@ 5%+", "pactl set-sink-volume @DEFAULT_SINK@ +5%", "amixer -q set Master 5%+"],
+        Named::VolumeDown => &["wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-", "pactl set-sink-volume @DEFAULT_SINK@ -5%", "amixer -q set Master 5%-"],
+        Named::Mute => &["wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle", "pactl set-sink-mute @DEFAULT_SINK@ toggle", "amixer -q set Master toggle"],
+        Named::PlayPause => &["playerctl play-pause"],
+        Named::NextTrack => &["playerctl next"],
+        Named::PrevTrack => &["playerctl previous"],
         _ => return None,
     })
 }

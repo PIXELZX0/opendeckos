@@ -1,7 +1,7 @@
 //! Default key pictures: website favicons, application icons and media-key glyphs.
 //! Used when a key has no picture of its own. Network/app lookups run in the background
 //! and are cached on disk; `Host::auto_icon` asks again once they are done.
-use crate::profile::{Action, DiscordControl};
+use crate::profile::{Action, DialControl, DiscordControl};
 use image::DynamicImage;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -71,6 +71,12 @@ pub fn tile(a: &Action) -> Option<(u32, u32)> {
         Action::SwitchProfile { .. } => (0x2b7a96, 0x20627a),
         Action::Discord { .. } => (0x5865f2, 0x4752c4),
         Action::Brightness { .. } => (0x9a7d12, 0x7c640c),
+        Action::Dial { control, .. } => match control {
+            DialControl::Volume | DialControl::ScreenBrightness | DialControl::Media => (0xc43d62, 0xa12f4f),
+            DialControl::DeckBrightness => (0x9a7d12, 0x7c640c),
+            DialControl::Pages => (0x168472, 0x106a5b),
+            DialControl::Keys => (0x4d5a6b, 0x3c4754),
+        },
         Action::Clock => (0xb8720f, 0x985c08),
         Action::Date => (0xc05230, 0x9e4124),
         _ => return None,
@@ -117,6 +123,14 @@ pub fn builtin(a: &Action) -> Option<String> {
             let sign = if *delta < 0 { "M34 24h11" } else { "M34 24h11M39.5 18.5v11" };
             format!(r#"<g {S}><circle cx="17" cy="24" r="6"/><path d="M17 9v3M17 36v3M2 24h3M6.4 13.4l2.1 2.1M27.6 13.4l-2.1 2.1M6.4 34.6l2.1-2.1M27.6 34.6l-2.1-2.1{sign}"/></g>"#)
         }
+        Action::Dial { control, .. } => match control {
+            DialControl::Volume => speaker!("M31 18a8 8 0 0 1 0 12M36 12a16 16 0 0 1 0 24").into(),
+            DialControl::ScreenBrightness => screen!("M31 27v-5M37 27v-12").into(),
+            DialControl::DeckBrightness => format!(r#"<g {S}><circle cx="24" cy="24" r="8"/><path d="M24 5v4M24 39v4M5 24h4M39 24h4M10.6 10.6l2.8 2.8M34.6 34.6l2.8 2.8M10.6 37.4l2.8-2.8M34.6 13.4l2.8-2.8"/></g>"#),
+            DialControl::Media => return glyph("playpause").map(Into::into),
+            DialControl::Pages => return builtin(&Action::Page { page: 0 }),
+            DialControl::Keys => format!(r#"<g {S}><circle cx="24" cy="26" r="11"/><path d="M24 15v7M9 39a20 20 0 0 1-2-22M39 39a20 20 0 0 0 2-22M24 5v.01"/></g>"#),
+        },
         Action::Clock => format!(r#"<g {S}><circle cx="24" cy="24" r="17"/><path d="M24 14v10l7 4"/></g>"#),
         Action::Date => format!(r#"<g {S}><rect x="7" y="10" width="34" height="31" rx="5"/><path d="M7 20h34M16 6v8M32 6v8"/></g><rect x="14" y="26" width="8" height="8" rx="2"/>"#),
         _ => return None,
@@ -252,10 +266,11 @@ mod tests {
     }
     #[test]
     fn glyphs_render() {
+        let dial = |control| Action::Dial { control, keys: Default::default() };
         for (_, g) in MEDIA {
             assert!(glyph_image(g, false).is_some());
         }
-        for a in [Action::OpenUrl { url: String::new() }, Action::Run { command: String::new() }, Action::NextPage, Action::Brightness { delta: 10 }, Action::Brightness { delta: -10 }, Action::Clock, Action::Date, Action::Hotkey { keys: "cmd+c".into() }] {
+        for a in [Action::OpenUrl { url: String::new() }, Action::Run { command: String::new() }, Action::NextPage, Action::Brightness { delta: 10 }, Action::Brightness { delta: -10 }, dial(DialControl::Volume), dial(DialControl::ScreenBrightness), dial(DialControl::DeckBrightness), dial(DialControl::Media), dial(DialControl::Pages), dial(DialControl::Keys), Action::Clock, Action::Date, Action::Hotkey { keys: "cmd+c".into() }] {
             assert!(glyph_image(&builtin(&a).unwrap(), true).is_some());
             let t = action_image(&a, true, true).unwrap().to_rgba8();
             assert_eq!(t.get_pixel(0, 0).0[3], 255, "tile is opaque");

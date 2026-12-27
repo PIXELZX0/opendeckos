@@ -25,6 +25,14 @@ pub enum Action {
     SwitchProfile { profile: String },
     /// Make the deck's screens brighter (`delta` > 0, in percent) or dimmer.
     Brightness { delta: i8 },
+    /// A whole dial at once: turning, pressing and its part of the LCD strip. Sits on the dial's press
+    /// key and takes over the two turn keys beside it. `keys`: the shortcuts of `DialControl::Keys`,
+    /// [turn left, press, turn right].
+    Dial {
+        control: DialControl,
+        #[serde(default, skip_serializing_if = "no_keys")]
+        keys: [String; 3],
+    },
     /// Display only: the local time.
     Clock,
     /// Display only: today's date.
@@ -63,6 +71,42 @@ impl DiscordControl {
     }
 }
 
+/// What a dial action controls.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum DialControl {
+    /// Computer volume; press mutes.
+    Volume,
+    /// The computer's screen; press sets full brightness.
+    ScreenBrightness,
+    /// The deck's own screens; press switches between dim and full.
+    DeckBrightness,
+    /// Previous / next track; press plays or pauses.
+    Media,
+    /// Previous / next page; press goes to the first one.
+    Pages,
+    /// Three shortcuts of the user's choice.
+    Keys,
+}
+
+impl DialControl {
+    /// Shown on the LCD while the key has no title of its own.
+    pub fn name(self) -> &'static str {
+        match self {
+            DialControl::Volume => "Volume",
+            DialControl::ScreenBrightness => "Screen",
+            DialControl::DeckBrightness => "Deck",
+            DialControl::Media => "Media",
+            DialControl::Pages => "Pages",
+            DialControl::Keys => "Shortcuts",
+        }
+    }
+}
+
+fn no_keys(k: &[String; 3]) -> bool {
+    k.iter().all(String::is_empty)
+}
+
 fn empty_settings() -> serde_json::Value {
     serde_json::json!({})
 }
@@ -85,6 +129,9 @@ pub const MAX_STRIP: usize = 24;
 
 /// Percent one press of a Brightness key changes the screens by.
 pub const BRIGHTNESS_STEP: i8 = 10;
+
+/// The same for one step of a deck brightness dial.
+pub const DIAL_BRIGHTNESS_STEP: i8 = 5;
 
 /// Dimmest a Brightness key goes, so the deck never turns black.
 pub const MIN_BRIGHTNESS: u8 = 10;
@@ -244,6 +291,11 @@ impl Profile {
                     // Empty values are allowed (a key just placed and not filled in yet); they do nothing.
                     Action::Hotkey { keys } | Action::Discord { keys, .. } if !keys.trim().is_empty() => {
                         crate::hotkey::parse(keys).map_err(|e| format!("key {}: {e}", k.index + 1))?;
+                    }
+                    Action::Dial { control: DialControl::Keys, keys } => {
+                        for s in keys.iter().filter(|s| !s.trim().is_empty()) {
+                            crate::hotkey::parse(s).map_err(|e| format!("key {}: {e}", k.index + 1))?;
+                        }
                     }
                     Action::OpenUrl { url } if !url.trim().is_empty() && !crate::actions::url_allowed(url) => {
                         return Err(format!("key {}: URL scheme not allowed", k.index + 1));

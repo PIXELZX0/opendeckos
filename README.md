@@ -75,21 +75,42 @@ The protocol was implemented from the public sources of [opendeck-akp153](https:
 | Website | `http`, `https` and `mailto` only. The key shows the site's `apple-touch-icon.png` or `favicon.ico`, cached in `~/.opendeckos/icon-cache/` |
 | Open App | App name (`Safari`) or path. The key shows the app's icon (macOS; not yet on Windows) |
 | Hotkey | `cmd+shift+4`, `ctrl+c`, `f1`–`f20`, arrows, etc. Use **Record** in the editor to press the shortcut instead of typing it. On macOS, letters are sent by key position so shortcuts work with any input source; sending keys needs the **Accessibility** permission (the log says so if it is missing). Try it with `opendeckd --send-hotkey "cmd+n"` |
-| Media | Play/Pause, Next Track, Previous Track (hotkey names `playpause`, `nexttrack`, `prevtrack`). Not on Linux |
+| Media | Play/Pause, Next Track, Previous Track (hotkey names `playpause`, `nexttrack`, `prevtrack`). Linux: needs `playerctl` |
 | Sound & Screen | The computer's volume (Volume Up, Volume Down, Mute) and screen brightness (Screen Brighter, Screen Dimmer). Hotkey names: `volumeup`, `volumedown`, `mute`, `brightnessup`, `brightnessdown`. Linux: volume through `wpctl`, `pactl` or `amixer`; brightness through `brightnessctl` (laptop panel) or `ddcutil` (external monitor), which must be installed. Windows: laptop panels, and external monitors with DDC/CI. macOS: sent as the keyboard's brightness keys, so only displays those keys control |
 | Run Command | A shell command on the host |
 | Go to Page / Next Page / Previous Page | Page navigation |
 | Page Indicator | Shows `current / total` and the page name; pressing it goes to the next page |
 | Switch Profile | Shows another profile of the same device, by name |
 | Deck Brighter / Deck Dimmer | Changes the deck's screen brightness by 10% (10–100%) and saves it in the profile. On the remote deck it changes every connected device. No effect on the AU05 |
+| Dial + LCD | One action for a whole dial, see below. Listed only for devices with dials |
 | Clock / Date | Display only. The clock updates every minute |
 | Stream Deck plugin actions | See below |
+
+### Dial + LCD actions
+One action covers turning, pressing and, on the Stream Deck + and + XL, the dial's part of the LCD strip (icon, title, value and
+level bar; tapping it is a press). Drop it on a dial or its LCD; it replaces the dial's three separate keys while it is there.
+
+| Action | Turn | Press | LCD shows |
+|---|---|---|---|
+| Volume | Computer volume | Mute | Volume or "Muted" |
+| Screen | Computer screen brightness by 10% | Full brightness | Brightness (Linux; Windows: external monitors only; not on macOS) |
+| Deck | Deck brightness by 5% | Dim (10%) or full | Brightness |
+| Media | Previous / next track | Play / pause | Cover, track title and artist; dimmed cover while paused |
+| Pages | Previous / next page | First page | Page name and number |
+| Shortcuts | A shortcut each way | A third shortcut | Title only |
+
+They need the same tools and permissions as the matching key actions. Volume changes made elsewhere show up within about 2 seconds.
+
+What the Media dial shows comes from `playerctl` on Linux (any MPRIS player, browsers included), from the system's media controls on
+Windows (any app that uses them), and on macOS from Spotify and Music only; macOS asks once per app to allow it. A cover the player
+gives as a web address (Spotify) is downloaded from there. A title set on the dial replaces the artist, an icon replaces the cover.
 
 Keys without their own picture are drawn like the Stream Deck app: a coloured tile per kind of action with a white icon and the title
 underneath. If you pick a background colour, the icon is drawn on that colour instead.
 
 Profile files use these action types: `open_url`, `open_app`, `hotkey`, `run`, `page`, `next_page`, `prev_page`,
-`page_indicator`, `switch_profile`, `brightness` (`delta` in percent), `clock`, `date`, `plugin`.
+`page_indicator`, `switch_profile`, `brightness` (`delta` in percent), `clock`, `date`, `plugin`, and `dial` on a dial's press key (`control`: `volume`,
+`screen_brightness`, `deck_brightness`, `media`, `pages` or `keys`; `keys`: `[left, press, right]` shortcuts for `keys`).
 
 ## Editor (desktop app)
 `cargo run -p opendeckos` opens it. The layout follows the Stream Deck app.
@@ -98,7 +119,7 @@ Profile files use these action types: `open_url`, `open_app`, `hotkey`, `run`, `
 - **Profile bar**: pick, add, rename or delete profiles, and list the apps that switch to the profile.
 - **Centre**: the device as it looks, each key drawn exactly as the hardware shows it. Drag keys to move them.
   Devices with dials show knobs (↺ turn left · ● press · ↻ turn right): beside the keys on the AU05, in a row below on the AKP05/N4.
-- **Right**: actions (System, Media, Sound & Screen, Discord, Navigation, Display, and one group per installed plugin), searchable.
+- **Right**: actions (System, Media, Sound & Screen, Discord, Navigation, Display, Dial + LCD on devices with dials, and one group per installed plugin), searchable.
   Drag an action onto a key, or select a key and click an action.
 - **Bottom**: the selected key: title, background colour, image, and the action's settings. Plugin actions open their
   Property Inspector in the browser.
@@ -112,6 +133,11 @@ The web editor (`http://127.0.0.1:7878/editor?token=…`) edits the remote deck'
 ## Stream Deck plugins
 OpenDeck OS runs Stream Deck SDK plugins (`*.sdPlugin`). Install with **Install plugin…** in the app or
 `opendeckd --install-plugin file.streamDeckPlugin` (a folder also works); they go to `~/.opendeckos/plugins/`.
+- **Marketplace** (home screen and action panel) searches the plugins on the Elgato Marketplace. Downloading needs an Elgato account, so
+  **Get** opens the plugin's page in your browser: sign in, get it, and choose *Download* in the menu next to *Open in Stream Deck*. The app
+  watches your download folder meanwhile and offers to install the file.
+- Copy-protected (DRM) Marketplace plugins run only in Elgato's own app and are refused. Elgato has required DRM support of new plugins since
+  January 2026 and of updates since February 2026; those are marked "Likely protected". The Marketplace lists no Linux plugins.
 - Node.js plugins run with the system `node` (set `OPENDECK_NODE` to choose one); native plugins run directly.
   **Node.js must be installed.** Old HTML plugins (`CodePath: *.html`) are not supported (marked in the list).
 - Events: `willAppear/willDisappear`, `keyDown/keyUp`, `didReceiveSettings`, `didReceiveGlobalSettings`, `deviceDidConnect`,

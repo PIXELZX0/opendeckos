@@ -1,13 +1,15 @@
 use crate::actions::{self, Outcome};
 use crate::plugins::{Catalog, Cmd};
-use crate::profile::{MAX_STRIP, MIN_BRIGHTNESS, app_matches, Action, DeviceFile, KeyCfg, Page, Profile};
+use crate::levels::{Level, Levels};
+use crate::media::Media;
+use crate::profile::{DIAL_BRIGHTNESS_STEP, MAX_STRIP, MIN_BRIGHTNESS, app_matches, Action, DeviceFile, DialControl, KeyCfg, Page, Profile};
 use crate::{icons, render};
 use image::{DynamicImage, RgbImage};
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use tokio::sync::{broadcast, mpsc::UnboundedSender};
 
 /// What a plugin changed on one of its keys at runtime (not saved in the profile).
@@ -107,6 +109,31 @@ pub struct Layout {
     pub lcd: Option<crate::device::Lcd>,
 }
 
+impl Layout {
+    /// The dial key `key` belongs to: (its press key, 0 turn left / 1 press / 2 turn right).
+    pub fn dial_part(&self, key: usize) -> Option<(usize, usize)> {
+        let first = self.cols * self.rows + self.strip.checked_sub(self.dials * 3)?;
+        let n = key.checked_sub(first).filter(|n| *n < self.dials * 3)?;
+        Some((key - n % 3 + 1, n % 3))
+    }
+}
+
+/// The plain action one part (see `Layout::dial_part`) of a dial action stands for.
+fn dial_action(control: DialControl, keys: &[String; 3], part: usize, brightness: u8) -> Action {
+    let hotkey = |k: [&str; 3]| Action::Hotkey { keys: k[part].into() };
+    match control {
+        DialControl::Volume => hotkey(["volumedown", "mute", "volumeup"]),
+        DialControl::ScreenBrightness => hotkey(["brightnessdown", "brightnessup", "brightnessup"]),
+        DialControl::DeckBrightness => {
+            let full = if brightness > 50 { -100 } else { 100 };
+            Action::Brightness { delta: [-DIAL_BRIGHTNESS_STEP, full, DIAL_BRIGHTNESS_STEP][part] }
+        }
+        DialControl::Media => hotkey(["prevtrack", "playpause", "nexttrack"]),
+        DialControl::Pages => [Action::PrevPage, Action::Page { page: 0 }, Action::NextPage][part].clone(),
+        DialControl::Keys => Action::Hotkey { keys: keys[part].clone() },
+    }
+}
+
 /// Writing a wallpaper into a deck's boot logo (experimental, see `Deck::set_logo`).
 #[derive(Debug, Clone, PartialEq)]
 pub enum LogoWrite {
@@ -146,6 +173,10 @@ pub struct Host {
     pub plugin_port: OnceLock<u16>,
     logo: Mutex<HashMap<String, LogoWrite>>,
     battery: Mutex<HashMap<String, crate::device::Battery>>,
+    levels: Mutex<Levels>,
+    media: Mutex<Option<Media>>,
+    /// Levels a key changed and `levels::watch` has not read yet: [volume, screen].
+    stale: (Mutex<[bool; 2]>, Condvar),
 }
 
 impl Host {
@@ -167,6 +198,9 @@ impl Host {
             plugin_port: OnceLock::new(),
             logo: Mutex::new(HashMap::new()),
             battery: Mutex::new(HashMap::new()),
+            levels: Mutex::new(Levels::default()),
+            media: Mutex::new(None),
+            stale: Default::default(),
         }
     }
 
@@ -393,6 +427,46 @@ impl Host {
         }
     }
 
+    /// Wait until a key changes a level, at most `max`; tells which did: [volume, screen].
+    pub fn wait_levels(&self, max: std::time::Duration) -> [bool; 2] {
+        let (m, c) = &self.stale;
+        let mut g = c.wait_timeout_while(m.lock().unwrap(), max, |s| *s == [false; 2]).unwrap().0;
+        std::mem::take(&mut *g)
+    }
+
+    fn level_changed(&self, l: Level) {
+        self.stale.0.lock().unwrap()[(l == Level::Screen) as usize] = true;
+        self.stale.1.notify_all();
+    }
+
+    /// Only redraws when a level changed.
+    pub fn update_levels(&self, f: impl FnOnce(&mut Levels)) {
+        let mut l = self.levels.lock().unwrap();
+        let old = *l;
+        f(&mut l);
+        let changed = *l != old;
+        drop(l);
+        if changed {
+            self.notify();
+        }
+    }
+
+    /// What the computer plays now; only redraws when it changed.
+    pub fn set_media(&self, m: Option<Media>) {
+        let changed = std::mem::replace(&mut *self.media.lock().unwrap(), m.clone()) != m;
+        if changed {
+            self.notify();
+        }
+    }
+
+    /// Whether a connected deck shows a dial action for `control` right now.
+    pub fn shows_dial(&self, control: DialControl) -> bool {
+        self.devices().iter().any(|d| {
+            let (p, page) = (self.profile(d), self.page(d));
+            p.pages.get(page).is_some_and(|pg| pg.keys.iter().any(|k| matches!(k.action, Action::Dial { control: c, .. } if c == control)))
+        })
+    }
+
     pub fn logo_state(&self, dev: &str) -> Option<LogoWrite> {
         self.logo.lock().unwrap().get(dev).cloned()
     }
@@ -483,7 +557,7 @@ impl Host {
             self.release(dev, key);
         }
         let page = self.page(dev);
-        let Some(action) = self.profile(dev).key(page, key).map(|k| k.action.clone()) else { return };
+        let Some((action, dial)) = self.action_at(dev, page, key) else { return };
         if let Action::Plugin { .. } = action {
             let ctx = context(dev, page, key);
             self.held.lock().unwrap().insert((dev.to_string(), key), Held::Plugin(ctx.clone()));
@@ -511,7 +585,17 @@ impl Host {
                 return;
             }
             let res = crate::hotkey::parse(keys).map_err(anyhow::Error::msg).and_then(|hk| {
-                crate::hotkey::send_phase(&hk, crate::hotkey::Phase::Down)?;
+                // Pushing the screen dial means full brightness: enough steps to get there from anywhere.
+                let presses = if dial == Some((DialControl::ScreenBrightness, 1)) { 16 } else { 1 };
+                for _ in 0..presses {
+                    crate::hotkey::send_phase(&hk, crate::hotkey::Phase::Down)?;
+                }
+                use crate::hotkey::Named::*;
+                match hk.key {
+                    VolumeUp | VolumeDown | Mute => self.level_changed(Level::Volume),
+                    BrightnessUp | BrightnessDown => self.level_changed(Level::Screen),
+                    _ => {}
+                }
                 self.held.lock().unwrap().insert((dev.to_string(), key), Held::Hotkey(hk));
                 Ok(())
             });
@@ -528,6 +612,17 @@ impl Host {
             Ok(Outcome::Done) => {}
             Err(e) => eprintln!("action failed: {e:#}"),
         }
+    }
+
+    /// What pressing `key` does. A dial action answers for all three keys of its dial; the second
+    /// value then tells its control and the part used. On an ordinary key it acts as a push.
+    fn action_at(&self, dev: &str, page: usize, key: usize) -> Option<(Action, Option<(DialControl, usize)>)> {
+        let p = self.profile(dev);
+        let (press, part) = self.layout(dev).and_then(|l| l.dial_part(key)).unwrap_or((key, 1));
+        if let Some(Action::Dial { control, keys }) = p.key(page, press).map(|k| &k.action) {
+            return Some((dial_action(*control, keys, part, p.brightness), Some((*control, part))));
+        }
+        Some((p.key(page, key)?.action.clone(), None))
     }
 
     /// Key released: plugins get `keyUp`, held shortcuts are let go; other built-in actions fire on press.
@@ -731,6 +826,12 @@ impl Host {
             let title = if cfg.label.is_empty() { text } else { format!("{text}\n{}", cfg.label) };
             return compose(text_color, custom.as_deref(), &title, None);
         }
+        if let Action::Dial { control, .. } = cfg.action {
+            let (value, _) = self.dial_value(control, ctx);
+            let title = if cfg.label.is_empty() { &value } else { &cfg.label };
+            let image = custom.or_else(|| self.builtin_icon(&cfg.action, !title.is_empty(), tiled));
+            return compose(cfg.color, image.as_deref(), title, None);
+        }
         let Action::Plugin { uuid, .. } = &cfg.action else {
             let image = custom.or_else(|| self.auto_icon(&cfg.action)).or_else(|| self.builtin_icon(&cfg.action, !cfg.label.is_empty(), tiled));
             return compose(cfg.color, image.as_deref(), &cfg.label, None);
@@ -741,6 +842,59 @@ impl Host {
         let image = o.image.clone().or(custom).or_else(|| state_img.and_then(|p| self.icon(&p)));
         let title = if cfg.label.is_empty() { o.title.clone().unwrap_or_default() } else { cfg.label.clone() };
         compose(cfg.color, image.as_deref(), &title, o.flash)
+    }
+
+    /// What a dial shows as text and as a bar (0..=1); empty and None while unknown.
+    fn dial_value(&self, control: DialControl, ctx: &str) -> (String, Option<f32>) {
+        let percent = |v: u8| (format!("{v}%"), Some(v as f32 / 100.));
+        let (dev, page, _) = parse_context(ctx).unwrap_or_default();
+        let levels = *self.levels.lock().unwrap();
+        match control {
+            DialControl::Volume => match levels.volume {
+                Some((v, true)) => ("Muted".into(), Some(v as f32 / 100.)),
+                Some((v, false)) => percent(v),
+                None => Default::default(),
+            },
+            DialControl::ScreenBrightness => levels.screen.map(percent).unwrap_or_default(),
+            DialControl::DeckBrightness => percent(self.profile(&dev).brightness),
+            DialControl::Pages => {
+                let n = self.profile(&dev).pages.len().max(1);
+                (format!("{} / {n}", page + 1), Some((page + 1) as f32 / n as f32))
+            }
+            DialControl::Media | DialControl::Keys => Default::default(),
+        }
+    }
+
+    /// A dial's part of the LCD strip: the whole width for a dial action, else the key face centred.
+    pub fn render_strip(&self, cfg: Option<&KeyCfg>, ctx: &str, w: u32, h: u32) -> RgbImage {
+        let Some((cfg, control)) = cfg.and_then(|c| if let Action::Dial { control, .. } = c.action { Some((c, control)) } else { None }) else {
+            let mut seg = RgbImage::new(w, h);
+            image::imageops::replace(&mut seg, &self.render_cfg(cfg, ctx, h), (w.saturating_sub(h) / 2) as i64, 0);
+            return seg;
+        };
+        let (value, level) = self.dial_value(control, ctx);
+        let muted = control == DialControl::Volume && self.levels.lock().unwrap().volume.is_some_and(|v| v.1);
+        let glyph = if muted { Action::Hotkey { keys: "mute".into() } } else { cfg.action.clone() };
+        let icon = cfg.icon.as_deref().and_then(|p| self.icon(Path::new(p))).or_else(|| self.builtin_icon(&glyph, false, false));
+        let (dev, page, _) = parse_context(ctx).unwrap_or_default();
+        let title = match control {
+            _ if !cfg.label.is_empty() => cfg.label.clone(),
+            DialControl::Pages => self.profile(&dev).pages.get(page).map(|p| p.name.clone()).unwrap_or_default(),
+            c => c.name().into(),
+        };
+        let accent = match icons::tile(&cfg.action) {
+            // Brighter than the tile so the thin bar stands out on black.
+            Some((c, _)) if !muted => [c >> 16, c >> 8, c].map(|v| ((v & 0xff) * 3 / 2).min(255) as u8),
+            _ => [130; 3],
+        };
+        let color = if cfg.color == crate::profile::DEFAULT_COLOR { [0; 3] } else { cfg.color };
+        if let Some(m) = self.media.lock().unwrap().clone().filter(|_| control == DialControl::Media) {
+            // A title or picture set by the user wins over the artist and the cover.
+            let small = if cfg.label.is_empty() { &m.track.artist } else { &cfg.label };
+            let cover = m.cover.filter(|_| cfg.icon.is_none()).or(icon);
+            return render::media_face(color, cover.as_deref(), &m.track.title, small, m.track.playing, w, h);
+        }
+        render::dial_face(&render::DialFace { color, accent, icon: icon.as_deref(), title: &title, value: &value, level }, w, h)
     }
 
     /// The piece of the profile's wallpaper behind key `ctx`, or None (no wallpaper, side keys
@@ -912,6 +1066,64 @@ mod tests {
         h.set_devices(vec!["D".into()]);
         h.press("", 0);
         assert_eq!((h.profile("D").brightness, h.profile("").brightness), (MIN_BRIGHTNESS + 10, 70));
+    }
+    #[test]
+    fn dial_actions_take_the_whole_dial() {
+        let h = Host::new(Profile::default(), "t".into());
+        // Stream Deck +: 8 keys, dials at 8..20.
+        let lay = Layout { cols: 4, rows: 2, strip: 12, dials: 4, lcd: None };
+        h.add_device("D", lay);
+        assert_eq!((lay.dial_part(7), lay.dial_part(8), lay.dial_part(12), lay.dial_part(19), lay.dial_part(20)), (None, Some((9, 0)), Some((12, 1)), Some((18, 2)), None));
+        let dial = |index, control, keys: [&str; 3]| KeyCfg { index, label: String::new(), color: crate::profile::DEFAULT_COLOR, icon: None, action: Action::Dial { control, keys: keys.map(String::from) } };
+        let mut p = h.profile("D");
+        p.add_page("Two");
+        p.pages[0].keys = vec![dial(9, DialControl::DeckBrightness, [""; 3]), dial(12, DialControl::Pages, [""; 3]), dial(15, DialControl::Keys, ["ctrl+z", "", "ctrl+y"]), dial(18, DialControl::Volume, [""; 3])];
+        // A leftover turn key loses against the dial action.
+        p.pages[0].keys.push(KeyCfg { action: Action::Brightness { delta: -50 }, ..dial(10, DialControl::Volume, [""; 3]) });
+        h.set_profile("D", p.clone()).unwrap();
+        assert_eq!(serde_json::from_str::<Profile>(&serde_json::to_string(&p).unwrap()).unwrap(), p);
+        h.press("D", 10);
+        assert_eq!(h.profile("D").brightness, 75);
+        h.press("D", 8);
+        assert_eq!(h.profile("D").brightness, 70);
+        h.press("D", 9);
+        assert_eq!(h.profile("D").brightness, MIN_BRIGHTNESS);
+        h.press("D", 9);
+        assert_eq!(h.profile("D").brightness, 100);
+        let keys = |k| match h.action_at("D", 0, k) { Some((Action::Hotkey { keys }, _)) => keys, a => panic!("{a:?}") };
+        assert_eq!((keys(14), keys(15), keys(16)), ("ctrl+z".into(), String::new(), "ctrl+y".into()));
+        assert_eq!((keys(17), keys(18), keys(19)), ("volumedown".into(), "mute".into(), "volumeup".into()));
+        // The strip follows the levels, but only a shown dial makes them be read.
+        assert!(!h.shows_dial(DialControl::Volume), "not connected");
+        h.set_devices(vec!["D".into()]);
+        assert!(h.shows_dial(DialControl::Volume) && !h.shows_dial(DialControl::Media));
+        let strip = || { let p = h.profile("D"); h.render_strip(p.key(0, 18), &context("D", 0, 18), 200, 100) };
+        let unknown = strip();
+        h.update_levels(|l| l.volume = Some((40, false)));
+        let known = strip();
+        h.update_levels(|l| l.volume = Some((40, true)));
+        assert!(unknown.dimensions() == (200, 100) && unknown != known && known != strip());
+        // The Media dial shows the track and its cover.
+        p.pages[0].keys[0] = dial(9, DialControl::Media, [""; 3]);
+        h.set_profile("D", p.clone()).unwrap();
+        let strip = || { let p = h.profile("D"); h.render_strip(p.key(0, 9), &context("D", 0, 9), 200, 100) };
+        let idle = strip();
+        let red = Arc::new(DynamicImage::ImageRgb8(RgbImage::from_pixel(144, 144, image::Rgb([255, 0, 0]))));
+        let mut m = Media { track: crate::media::Track { title: "Song".into(), playing: true, ..Default::default() }, cover: None };
+        h.set_media(Some(m.clone()));
+        let titled = strip();
+        m.cover = Some(red);
+        h.set_media(Some(m.clone()));
+        assert!(idle != titled && strip().get_pixel(44, 50).0 == [255, 0, 0]);
+        m.track.playing = false;
+        h.set_media(Some(m));
+        assert!(strip().get_pixel(20, 20).0[0] < 150, "paused: dimmed");
+        h.set_media(None);
+        assert!(strip() == idle);
+        h.press("D", 13);
+        assert_eq!(h.page("D"), 1, "turned to the next page");
+        p.pages[0].keys = vec![dial(9, DialControl::Keys, ["ctrl+", "", ""])];
+        assert!(p.validate().is_err());
     }
     #[test]
     fn app_pages() {

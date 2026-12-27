@@ -8,8 +8,9 @@ use opendeck_core::device::elgato::{has_touch_points, has_touch_strip};
 use opendeck_core::edit::{describe, hex_color, parse_hex_color};
 use opendeck_core::host::{context, LogoWrite};
 use opendeck_core::hotkey::{Mod, Modifier, Side};
+use opendeck_core::market::{self, Downloads, Product};
 use opendeck_core::plugins::{Cmd, Launch};
-use opendeck_core::profile::{Action, BRIGHTNESS_STEP, DiscordControl, KeyCfg, Profile};
+use opendeck_core::profile::{Action, BRIGHTNESS_STEP, DEFAULT_COLOR, DialControl, DiscordControl, KeyCfg, Profile};
 use opendeck_core::{discord, render, Host};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -44,6 +45,8 @@ const PALETTE: [u32; 10] = [0x000000, 0x20242f, 0x1e5ac8, 0xc84632, 0x28963c, 0x
 enum Screen {
     Home,
     Settings,
+    /// Elgato Marketplace plugins.
+    Market,
     Device,
     /// macOS privacy permissions still to grant.
     Permissions,
@@ -80,6 +83,8 @@ enum Kind {
     PageInd,
     /// Deck brightness up (true) or down.
     Brightness(bool),
+    /// A whole dial with its part of the LCD strip.
+    Dial(DialControl),
     Clock,
     Date,
     Profile,
@@ -91,7 +96,13 @@ enum Kind {
 }
 
 /// Built-in actions as (kind, name, glyph, category).
-const BUILTINS: [(Kind, &str, &str, &str); 24] = [
+const BUILTINS: [(Kind, &str, &str, &str); 30] = [
+    (Kind::Dial(DialControl::Volume), "Volume", "◉", DIAL_GROUP),
+    (Kind::Dial(DialControl::ScreenBrightness), "Screen", "◉", DIAL_GROUP),
+    (Kind::Dial(DialControl::DeckBrightness), "Deck", "◉", DIAL_GROUP),
+    (Kind::Dial(DialControl::Media), "Media", "◉", DIAL_GROUP),
+    (Kind::Dial(DialControl::Pages), "Pages", "◉", DIAL_GROUP),
+    (Kind::Dial(DialControl::Keys), "Shortcuts", "◉", DIAL_GROUP),
     (Kind::Url, "Website", "↗", "System"),
     (Kind::App, "Open App", "◰", "System"),
     (Kind::Hotkey, "Hotkey", "⌘", "System"),
@@ -118,8 +129,11 @@ const BUILTINS: [(Kind, &str, &str, &str); 24] = [
     (Kind::Date, "Date", "▦", "Display"),
 ];
 
+/// Actions for a whole dial; listed only for decks that have dials.
+const DIAL_GROUP: &str = "Dial + LCD";
+
 /// Categories of the built-in actions, in list order.
-const BUILTIN_GROUPS: [&str; 6] = ["System", "Media", "Sound & Screen", "Discord", "Navigation", "Display"];
+const BUILTIN_GROUPS: [&str; 7] = [DIAL_GROUP, "System", "Media", "Sound & Screen", "Discord", "Navigation", "Display"];
 
 /// Hotkey names of the media actions (see `hotkey::parse`).
 const MEDIA_KEYS: [&str; 8] = ["playpause", "nexttrack", "prevtrack", "volumeup", "volumedown", "mute", "brightnessup", "brightnessdown"];
@@ -134,6 +148,7 @@ impl Kind {
             Action::Discord { control, .. } => Kind::Discord(*control),
             Action::PageIndicator => Kind::PageInd,
             Action::Brightness { delta } => Kind::Brightness(*delta >= 0),
+            Action::Dial { control, .. } => Kind::Dial(*control),
             Action::Clock => Kind::Clock,
             Action::SwitchProfile { .. } => Kind::Profile,
             Action::Date => Kind::Date,
@@ -158,6 +173,7 @@ impl Kind {
             Kind::Discord(control) => Action::Discord { control, keys: text.into() },
             Kind::PageInd => Action::PageIndicator,
             Kind::Brightness(up) => Action::Brightness { delta: if up { BRIGHTNESS_STEP } else { -BRIGHTNESS_STEP } },
+            Kind::Dial(control) => Action::Dial { control, keys: Default::default() },
             Kind::Clock => Action::Clock,
             Kind::Profile => Action::SwitchProfile { profile: text.into() },
             Kind::Date => Action::Date,
@@ -174,8 +190,10 @@ impl Kind {
     }
 }
 
-fn action_text(a: &Action) -> String {
+/// The text the value field edits; `part` picks one of a dial's three shortcuts.
+fn action_text(a: &Action, part: usize) -> String {
     match a {
+        Action::Dial { keys, .. } => keys[part].clone(),
         Action::OpenUrl { url } => url.clone(),
         Action::Hotkey { keys } | Action::Discord { keys, .. } => keys.clone(),
         Action::Run { command } => command.clone(),
@@ -343,6 +361,29 @@ fn icon_or_glyph(icon: Option<ImageSource>, g: &str, size: f32) -> AnyElement {
     }
 }
 
+/// The Marketplace screen.
+struct Market {
+    query: Entity<TextInput>,
+    free_only: bool,
+    products: Vec<Product>,
+    /// Number of matches in all.
+    total: usize,
+    icons: HashMap<String, Arc<Image>>,
+    error: Option<String>,
+    loading: bool,
+    /// Counts searches; answers to older ones are dropped.
+    run: usize,
+    /// Text of the last search.
+    searched: Option<String>,
+    /// Where the back arrow leads.
+    back: Screen,
+    /// Product whose page was opened, and the watch on the download folder.
+    waiting: Option<(String, Downloads)>,
+    polled: Instant,
+    /// Downloaded plugin file the user has not answered about yet.
+    found: Option<PathBuf>,
+}
+
 pub struct Editor {
     host: Arc<Host>,
     /// Deck being edited: "" = default profile (remote deck), else a hardware deck's name.
@@ -383,6 +424,8 @@ pub struct Editor {
     recording: bool,
     /// Modifiers pressed so far in this recording press; released with no other key, they are the shortcut.
     rec_mods: Vec<Mod>,
+    /// Shortcut of a Shortcuts dial being edited: 0 turn left, 1 press, 2 turn right.
+    dial_part: usize,
     /// Permissions not granted yet, checked about once a second.
     missing: Vec<Perm>,
     perms_checked: Instant,
@@ -397,6 +440,7 @@ pub struct Editor {
     discord_text: Entity<TextInput>,
     /// Key copied with the right-click menu.
     clip: Option<KeyCfg>,
+    market: Market,
     rec_focus: FocusHandle,
     screen: Screen,
     nav: Nav,
@@ -430,7 +474,9 @@ impl Editor {
         let app_filter = mk(cx, "Search apps");
         let discord_text = mk(cx, "What Discord shows, e.g. Streaming");
         discord_text.update(cx, |t, cx| t.set_text(&discord::presence().text, cx));
+        let query = mk(cx, "Search the Elgato Marketplace");
         let subs = vec![
+            cx.observe(&query, |this, _, cx| this.on_market_query(cx)),
             cx.observe(&search, |_, _, cx| cx.notify()),
             cx.observe(&filter, |_, _, cx| cx.notify()),
             cx.observe(&page_name, |this, _, cx| this.on_page_name(cx)),
@@ -488,6 +534,7 @@ impl Editor {
             _subs: subs,
             recording: false,
             rec_mods: vec![],
+            dial_part: 0,
             missing: Perm::missing(),
             perms_checked: Instant::now(),
             menu: None,
@@ -495,6 +542,21 @@ impl Editor {
             app_pick: None,
             app_filter,
             clip: None,
+            market: Market {
+                query,
+                free_only: false,
+                products: vec![],
+                total: 0,
+                icons: HashMap::new(),
+                error: None,
+                loading: false,
+                run: 0,
+                searched: None,
+                back: Screen::Home,
+                waiting: None,
+                polled: Instant::now(),
+                found: None,
+            },
             rec_focus: cx.focus_handle(),
             screen: Screen::Home,
             nav: Nav::Keys,
@@ -585,6 +647,14 @@ impl Editor {
                     self.screen = Screen::Home;
                 }
                 self.missing = missing;
+                cx.notify();
+            }
+        }
+        if self.market.polled.elapsed() > Duration::from_secs(1) {
+            self.market.polled = Instant::now();
+            if let Some(file) = self.market.waiting.as_mut().and_then(|(_, d)| d.poll()) {
+                self.market.waiting = None;
+                self.market.found = Some(file);
                 cx.notify();
             }
         }
@@ -701,7 +771,7 @@ impl Editor {
         self.profile_name.update(cx, |i, cx| i.set_text(&pn, cx));
         self.profile_apps.update(cx, |i, cx| i.set_text(&pa, cx));
         let (label, icon, value, hex) = match self.selected() {
-            Some(k) => (k.label.replace('\n', "\\n"), k.icon.clone().unwrap_or_default(), action_text(&k.action), hex_color(k.color)),
+            Some(k) => (k.label.replace('\n', "\\n"), k.icon.clone().unwrap_or_default(), action_text(&k.action, self.dial_part), hex_color(k.color)),
             None => Default::default(),
         };
         self.label.update(cx, |i, cx| i.set_text(&label, cx));
@@ -724,6 +794,7 @@ impl Editor {
             self.select_page(page, cx);
         }
         self.sel = key;
+        self.dial_part = 0;
         self.recording = false;
         self.sync_inputs(cx);
         cx.notify();
@@ -1042,9 +1113,17 @@ impl Editor {
 
     fn on_value(&mut self, cx: &mut Context<Self>) {
         let t = self.value.read(cx).text().to_string();
+        let part = self.dial_part;
         if let Some(k) = self.key_mut() {
+            if let Action::Dial { control: DialControl::Keys, keys } = &mut k.action {
+                if keys[part] != t {
+                    keys[part] = t;
+                    cx.notify();
+                }
+                return;
+            }
             let kind = Kind::of(&k.action);
-            if kind.has_text() && action_text(&k.action) != t {
+            if kind.has_text() && action_text(&k.action, 0) != t {
                 k.action = kind.build(&t, 0);
                 cx.notify();
             }
@@ -1065,6 +1144,13 @@ impl Editor {
 
     /// Put an action on a key (drop from the action list, or click with a key selected).
     fn assign(&mut self, index: usize, d: &DragAction, cx: &mut Context<Self>) {
+        // A dial action goes on the dial, wherever on it it was dropped.
+        let index = match (d.kind, self.dial_press(index)) {
+            (Kind::Dial(_), None) => return self.dial_only(cx),
+            (Kind::Dial(_), Some(press)) => press,
+            _ => index,
+        };
+        self.dial_part = 0;
         let old = self.draft.key(self.page, index).cloned();
         let target = (self.page + 1) % self.draft.pages.len().max(1);
         let key = match &d.plugin_action {
@@ -1078,8 +1164,8 @@ impl Editor {
             None => KeyCfg {
                 index,
                 // These draw their own picture (favicon, app icon, glyph, page number).
-                label: if matches!(d.kind, Kind::Url | Kind::App | Kind::Media(_) | Kind::PageInd | Kind::Brightness(_) | Kind::Clock | Kind::Date) { String::new() } else { d.name.to_string() },
-                color: old.as_ref().map(|k| k.color).filter(|c| *c != [0, 0, 0]).unwrap_or([32, 36, 48]),
+                label: if matches!(d.kind, Kind::Url | Kind::App | Kind::Media(_) | Kind::PageInd | Kind::Brightness(_) | Kind::Dial(_) | Kind::Clock | Kind::Date) { String::new() } else { d.name.to_string() },
+                color: old.as_ref().map(|k| k.color).filter(|c| *c != [0, 0, 0]).unwrap_or(DEFAULT_COLOR),
                 icon: None,
                 action: d.kind.build(if let Kind::Discord(c) = d.kind { c.default_keys() } else { "" }, target),
             },
@@ -1094,6 +1180,11 @@ impl Editor {
     fn move_key(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
         if from == to {
             return;
+        }
+        for (a, b) in [(from, to), (to, from)] {
+            if self.is_dial(a) && self.dial_press(b) != Some(b) {
+                return self.dial_only(cx);
+            }
         }
         if let Some(pg) = self.draft.pages.get_mut(self.page) {
             for k in pg.keys.iter_mut() {
@@ -1129,6 +1220,12 @@ impl Editor {
             "paste" => {
                 if let Some(mut k) = self.clip.clone() {
                     k.index = i;
+                    if matches!(k.action, Action::Dial { .. }) {
+                        match self.dial_press(i) {
+                            Some(press) => k.index = press,
+                            None => return self.dial_only(cx),
+                        }
+                    }
                     self.draft.set_key(self.page, k);
                 }
             }
@@ -1324,11 +1421,20 @@ impl Editor {
             multiple: false,
             prompt: Some("Install".into()),
         });
-        let dir = self.plugins_dir.clone();
         cx.spawn(async move |this: WeakEntity<Editor>, cx: &mut AsyncApp| {
             let Ok(Ok(Some(paths))) = rx.await else { return };
             let Some(src) = paths.into_iter().next() else { return };
-            let res = opendeck_core::plugins::install(&src, &dir);
+            let _ = this.update(cx, |ed, cx| ed.install_from(src, cx));
+        })
+        .detach();
+    }
+
+    fn install_from(&mut self, src: PathBuf, cx: &mut Context<Self>) {
+        let dir = self.plugins_dir.clone();
+        self.status = Some(("Installing…".into(), false));
+        cx.notify();
+        cx.spawn(async move |this: WeakEntity<Editor>, cx: &mut AsyncApp| {
+            let res = cx.background_executor().spawn(async move { opendeck_core::plugins::install(&src, &dir) }).await;
             let _ = this.update(cx, |ed, cx| {
                 ed.status = Some(match res {
                     Ok(p) => {
@@ -1337,6 +1443,88 @@ impl Editor {
                     }
                     Err(e) => (format!("Install failed: {e:#}"), true),
                 });
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn open_market(&mut self, cx: &mut Context<Self>) {
+        self.market.back = self.screen;
+        self.screen = Screen::Market;
+        self.status = None;
+        if self.market.searched.is_none() || self.market.error.is_some() {
+            self.search_market(false, cx);
+        }
+        cx.notify();
+    }
+
+    /// Search shortly after the last keystroke.
+    fn on_market_query(&mut self, cx: &mut Context<Self>) {
+        let text = self.market.query.read(cx).text().trim().to_string();
+        if self.screen != Screen::Market || self.market.searched.as_ref() == Some(&text) {
+            return;
+        }
+        cx.spawn(async move |this: WeakEntity<Editor>, cx: &mut AsyncApp| {
+            cx.background_executor().timer(Duration::from_millis(500)).await;
+            let _ = this.update(cx, |ed, cx| {
+                let now = ed.market.query.read(cx).text().trim().to_string();
+                if now == text && ed.market.searched.as_ref() != Some(&text) {
+                    ed.search_market(false, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Start the search anew, or load the next results of the last one (`more`).
+    fn search_market(&mut self, more: bool, cx: &mut Context<Self>) {
+        let m = &mut self.market;
+        if more && m.loading {
+            return;
+        }
+        let query = match (&m.searched, more) {
+            (Some(q), true) => q.clone(),
+            _ => m.query.read(cx).text().trim().to_string(),
+        };
+        m.run += 1;
+        m.loading = true;
+        m.error = None;
+        m.searched = Some(query.clone());
+        if !more {
+            m.products.clear();
+            m.total = 0;
+        }
+        let (run, free, offset) = (m.run, m.free_only, m.products.len());
+        cx.notify();
+        cx.spawn(async move |this: WeakEntity<Editor>, cx: &mut AsyncApp| {
+            let res = cx.background_executor().spawn(async move { market::search(&query, free, offset) }).await;
+            let new = this.update(cx, |ed, cx| {
+                let m = &mut ed.market;
+                if m.run != run {
+                    return vec![];
+                }
+                m.loading = false;
+                cx.notify();
+                match res {
+                    Ok((mut p, total)) => {
+                        m.total = total;
+                        // The list may have shifted between two pages.
+                        p.retain(|p| !m.products.iter().any(|o| o.id == p.id));
+                        m.products.extend(p.iter().cloned());
+                        p.retain(|p| !m.icons.contains_key(&p.id));
+                        p
+                    }
+                    Err(e) => {
+                        m.error = Some(format!("{e:#}"));
+                        vec![]
+                    }
+                }
+            });
+            let Some(new) = new.ok().filter(|n| !n.is_empty()) else { return };
+            let icons = cx.background_executor().spawn(async move { market::icons(&new) }).await;
+            let _ = this.update(cx, |ed, cx| {
+                ed.market.icons.extend(icons.into_iter().map(|(id, png)| (id, Arc::new(Image::from_bytes(ImageFormat::Png, png)))));
                 cx.notify();
             });
         })
@@ -1460,18 +1648,17 @@ impl Editor {
             }));
         let has_key = self.draft.key(page, i).is_some();
         if let Some(face) = face {
-            d = d.when(has_key, |d| d.on_drag(DragKey { index: i, name }, |d: &DragKey, _, _, cx| cx.new(|_| d.clone()))).child(img(face).size_full());
+            d = d.when(has_key, |d| d.on_drag(DragKey { index: i, name }, |d: &DragKey, _, _, cx| cx.new(|_| d.clone()))).child(img(face).size_full().rounded(px(radius - 2.)));
         } else if !hint.is_empty() {
             d = d.flex().items_center().justify_center().text_color(rgb(MUTED)).child(hint);
         }
         d
     }
 
-    /// One segment of the LCD strip; it shows, and selects, the dial's press key.
+    /// One segment of the LCD strip, drawn as on the device; it selects the dial's press key.
     fn lcd_segment(&mut self, i: usize, dial: usize, width: f32, cx: &mut Context<Self>) -> Stateful<Div> {
         let page = self.page;
-        let label = self.draft.key(page, i).map(|k| k.label.replace('\n', " ")).filter(|l| !l.is_empty()).unwrap_or_else(|| format!("LCD {}", dial + 1));
-        let color = self.draft.key(page, i).map_or(0x05070a, |k| u32::from_be_bytes([0, k.color[0], k.color[1], k.color[2]]));
+        let pic = self.draft.key(page, i).is_some().then(|| self.strip_face(i));
         div()
             .id(("lcd", dial))
             .w(px(width))
@@ -1482,18 +1669,58 @@ impl Editor {
             .justify_center()
             .overflow_hidden()
             .rounded(px(4.))
-            .bg(rgb(color))
+            .bg(rgb(0x05070a))
             .border_2()
             .border_color(if self.sel == Some(i) { rgb(ACCENT) } else { rgb(0x000000) })
             .text_xs()
             .text_color(rgb(0xffffff))
             .cursor_pointer()
-            .child(label)
+            .drag_over::<DragAction>(|s, _, _, _| s.border_color(rgb(ACCENT)).bg(rgb(0x14302a)))
+            .on_drop(cx.listener(move |this, d: &DragAction, _, cx| this.assign(i, d, cx)))
+            .map(|d| match pic {
+                Some(pic) => d.child(img(pic).size_full().object_fit(ObjectFit::Contain)),
+                None => d.child(format!("LCD {}", dial + 1)),
+            })
             .on_click(cx.listener(move |this, _, _, cx| this.select_key(page, Some(i), cx)))
     }
 
-    /// A dial as on the device: turn left, press (the knob), turn right.
+    /// A dial's part of the LCD strip exactly as the device draws it (cached like `face`).
+    fn strip_face(&mut self, i: usize) -> Arc<Image> {
+        let cfg = self.draft.key(self.page, i);
+        let ctx = context(&self.dev, self.page, i);
+        let sig = format!("{ctx}|{}|{}", self.host.version.load(Ordering::SeqCst), serde_json::to_string(&cfg).unwrap_or_default());
+        // Key indices stay below 64 (`Profile::validate`), so strip pictures go after them.
+        if let Some((_, img)) = self.faces.get(&(i + 64)).filter(|f| f.0 == sig) {
+            return img.clone();
+        }
+        let img = Arc::new(Image::from_bytes(ImageFormat::Png, render::encode_png(&self.host.render_strip(cfg, &ctx, 200, 100))));
+        self.faces.insert(i + 64, (sig, img.clone()));
+        img
+    }
+
+    /// Press key of the dial that key `i` belongs to.
+    fn dial_press(&self, i: usize) -> Option<usize> {
+        let (dials, dial0) = self.dials();
+        let n = i.checked_sub(dial0).filter(|n| *n < dials * 3)?;
+        Some(i - n % 3 + 1)
+    }
+
+    /// Whether key `i` of the current page holds an action for a whole dial.
+    fn is_dial(&self, i: usize) -> bool {
+        self.draft.key(self.page, i).is_some_and(|k| matches!(k.action, Action::Dial { .. }))
+    }
+
+    fn dial_only(&mut self, cx: &mut Context<Self>) {
+        self.status = Some(("This action needs a whole dial: drop it on a dial or its LCD".into(), true));
+        cx.notify();
+    }
+
+    /// A dial as on the device: turn left, press (the knob), turn right. A dial action uses all
+    /// three, so then only the knob is shown.
     fn knob(&mut self, base: usize, cx: &mut Context<Self>) -> Div {
+        if self.is_dial(base + 1) {
+            return div().child(self.cell(base + 1, KEY, KEY / 2., "●", cx).border_4());
+        }
         div()
             .flex()
             .items_center()
@@ -1505,6 +1732,9 @@ impl Editor {
 
     /// A dial no wider than a key, turn buttons under the knob, so it lines up with the column above.
     fn knob_stacked(&mut self, base: usize, cx: &mut Context<Self>) -> Div {
+        if self.is_dial(base + 1) {
+            return self.knob(base, cx);
+        }
         div()
             .flex()
             .flex_col()
@@ -1670,6 +1900,7 @@ impl Editor {
                         }))
                     }))
                     .children(self.update_button(cx))
+                    .child(button("market", "Marketplace", false).on_click(cx.listener(|this, _, _, cx| this.open_market(cx))))
                     .child(button("settings", "⚙ Settings", false).on_click(cx.listener(|this, _, _, cx| {
                         this.screen = Screen::Settings;
                         this.status = None;
@@ -1732,6 +1963,129 @@ impl Editor {
                     div().w(px(640.)).flex().flex_col().gap_4().child(updates).child(remote).child(discord),
                 ),
             )
+            .into_any_element()
+    }
+
+    /// Elgato Marketplace: search, open a plugin's page, then install the file downloaded there.
+    fn market_view(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let status = self.status.clone().map(|(msg, err)| div().text_sm().text_color(rgb(if err { DANGER } else { OK })).child(msg));
+        let m = &self.market;
+        let free = m.free_only;
+        let top = div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .px_6()
+            .pt_5()
+            .pb_2()
+            .flex_none()
+            .child(icon_btn("back", "←").size(px(36.)).text_xl().on_click(cx.listener(|this, _, _, cx| {
+                this.status = None;
+                match this.market.back {
+                    Screen::Device => {
+                        this.screen = Screen::Device;
+                        cx.notify();
+                    }
+                    _ => this.go_home(cx),
+                }
+            })))
+            .child(title("Marketplace"))
+            .child(div().flex_1())
+            .children(status);
+        let bar = |text: String| div().flex().items_center().gap_3().p_4().rounded_lg().bg(rgb(PANEL)).border_1().border_color(rgb(ACCENT)).child(div().flex_1().min_w_0().text_sm().child(text));
+        let step = if let Some(file) = &m.found {
+            let name = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            Some(
+                bar(format!("Downloaded {name}. Plugins are programs that run as your user: install it only if you trust its maker."))
+                    .child(button("found-install", "Install", true).on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(f) = this.market.found.take() {
+                            this.install_from(f, cx);
+                        }
+                    })))
+                    .child(button("found-ignore", "Ignore", false).on_click(cx.listener(|this, _, _, cx| {
+                        this.market.found = None;
+                        cx.notify();
+                    }))),
+            )
+        } else {
+            m.waiting.as_ref().map(|(name, _)| {
+                bar(format!("Waiting for {name}. In your browser, sign in to Elgato, get the plugin, then choose Download in the menu next to “Open in Stream Deck”. Once the file is in your download folder you can install it here."))
+                    .child(button("wait-cancel", "Cancel", false).on_click(cx.listener(|this, _, _, cx| {
+                        this.market.waiting = None;
+                        cx.notify();
+                    })))
+            })
+        };
+        let find = div().flex().items_center().gap_3().child(div().flex_1().child(m.query.clone())).child(button("free", "Free only", free).on_click(cx.listener(|this, _, _, cx| {
+            this.market.free_only = !this.market.free_only;
+            this.search_market(false, cx);
+        })));
+        let mut col = div().w(px(720.)).flex().flex_col().gap_3().children(step).child(find);
+        col = col.child(caption(&match (&m.error, m.loading) {
+            (Some(e), _) => e.clone(),
+            (None, true) if m.products.is_empty() => "Searching…".into(),
+            _ => format!("{} plugin(s), most downloaded first. “Likely protected” plugins probably run only in Elgato's own app.", m.total),
+        }));
+        if cfg!(target_os = "linux") {
+            col = col.child(caption("The Marketplace has no Linux plugins. Some made for Mac and Windows still work here if they are written in Node.js."));
+        }
+        for (n, p) in m.products.iter().enumerate() {
+            let mut facts = vec![p.author.clone(), p.price.clone(), p.os.join(", ")];
+            facts.retain(|f| !f.is_empty());
+            let warn = (p.likely_protected.then_some("Likely protected"), (!cfg!(target_os = "linux") && !p.for_this_os()).then_some("Not for this system"));
+            let (name, url) = (p.name.clone(), p.url.clone());
+            // About two lines.
+            let mut short: String = p.summary.chars().take(165).collect();
+            if short.len() < p.summary.len() {
+                short.truncate(short.rfind(' ').unwrap_or(short.len()));
+                short.push('…');
+            }
+            col = col.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_4()
+                    .p_4()
+                    .rounded_lg()
+                    .bg(rgb(PANEL))
+                    .child(icon_or_glyph(m.icons.get(&p.id).cloned().map(Into::into), "•", 48.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(div().text_base().font_weight(FontWeight::SEMIBOLD).truncate().child(p.name.clone()))
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap_2()
+                                    .child(caption(&facts.join(" · ")))
+                                    .children([warn.0, warn.1].into_iter().flatten().map(|w| caption(w).text_color(rgb(WARN)))),
+                            )
+                            .child(caption(&short).line_clamp(2)),
+                    )
+                    .child(button(("get", n), "Get ↗", false).flex_none().on_click(cx.listener(move |this, _, _, cx| {
+                        let Some(dir) = market::downloads_dir() else { return };
+                        this.market.found = None;
+                        this.market.waiting = Some((name.clone(), Downloads::new(dir)));
+                        this.status = None;
+                        cx.open_url(&url);
+                        cx.notify();
+                    }))),
+            );
+        }
+        if !m.products.is_empty() && m.products.len() < m.total {
+            let text = if m.loading { "Loading…" } else { "Show more" };
+            col = col.child(div().flex().justify_center().child(button("more", text, false).on_click(cx.listener(|this, _, _, cx| this.search_market(true, cx)))));
+        }
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(top)
+            .child(div().id("market").flex_1().min_h_0().overflow_y_scroll().flex().flex_col().items_center().p_8().child(col))
             .into_any_element()
     }
 
@@ -2240,10 +2594,12 @@ impl Editor {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .gap_2()
                     .p_3()
                     .border_t_1()
                     .border_color(rgb(LINE))
+                    .child(button("market", "Marketplace", false).on_click(cx.listener(|this, _, _, cx| this.open_market(cx))))
                     .child(button("install", "Install plugin…", false).on_click(cx.listener(|this, _, _, cx| this.install_plugin(cx))))
                     .child(button("plugins-dir", "Plugin folder", false).on_click(move |_, _, _| {
                         let _ = std::fs::create_dir_all(&dir);
@@ -2261,10 +2617,11 @@ impl Editor {
         type Row = (DragAction, Option<ImageSource>, &'static str, String);
         type Group = (String, Option<PathBuf>, Option<String>, Vec<Row>);
         let mut groups: Vec<Group> = vec![];
+        let has_dials = self.dials().0 > 0;
         for group in BUILTIN_GROUPS {
             let rows: Vec<Row> = BUILTINS
                 .iter()
-                .filter(|b| b.3 == group && matches(group, b.1))
+                .filter(|b| b.3 == group && matches(group, b.1) && (group != DIAL_GROUP || has_dials))
                 .map(|b| (DragAction { kind: b.0, plugin_action: None, name: b.1.into() }, self.glyph_img(b.0), b.2, String::new()))
                 .collect();
             groups.push((group.to_string(), None, None, rows));
@@ -2402,7 +2759,12 @@ impl Editor {
         let where_ = if dials > 0 && sel >= dial0 && sel < dial0 + dials * 3 {
             let d = (sel - dial0) / 3;
             let part = ["turn left", "press", "turn right"][(sel - dial0) % 3];
-            if dials == 1 { format!("Knob · {part}") } else { format!("Dial {} · {part}", d + 1) }
+            match (dials == 1, self.is_dial(sel)) {
+                (true, true) => "Knob".to_string(),
+                (true, false) => format!("Knob · {part}"),
+                (false, true) => format!("Dial {}", d + 1),
+                (false, false) => format!("Dial {} · {part}", d + 1),
+            }
         } else if sel >= grid_keys {
             format!("Side key {}", sel - grid_keys + 1)
         } else {
@@ -2440,8 +2802,22 @@ impl Editor {
         );
 
         // What the key does.
-        if kind.has_text() {
+        let dial_keys = kind == Kind::Dial(DialControl::Keys);
+        if dial_keys {
+            let mut parts = div().flex().gap_2();
+            for (n, t) in ["↺ Turn left", "● Press", "↻ Turn right"].into_iter().enumerate() {
+                parts = parts.child(button(("dial-part", n), t, n == self.dial_part).on_click(cx.listener(move |this, _, _, cx| {
+                    this.dial_part = n;
+                    this.recording = false;
+                    this.sync_inputs(cx);
+                    cx.notify();
+                })));
+            }
+            p = p.child(parts);
+        }
+        if kind.has_text() || dial_keys {
             let hint = match kind {
+                Kind::Dial(_) => "Shortcut for this part of the dial, e.g. ctrl+z. Each step of a turn sends it once.",
                 Kind::Url => "URL (https://… or mailto:…)",
                 Kind::Hotkey => "Keys, e.g. cmd+shift+4, ctrl+c, f5, ralt, playpause",
                 Kind::Discord(_) => "Shortcut bound to this in Discord → Settings → Keybinds. To make it work in games, add a keybind there and press this deck key while it records.",
@@ -2449,7 +2825,7 @@ impl Editor {
                 _ => "Command (runs on this computer)",
             };
             p = p.child(section("Action")).child(caption(hint));
-            if matches!(kind, Kind::Hotkey | Kind::Discord(_)) {
+            if dial_keys || matches!(kind, Kind::Hotkey | Kind::Discord(_)) {
                 let rec = if self.recording {
                     div()
                         .id("rec-box")
@@ -2581,6 +2957,7 @@ impl Render for Editor {
         let screen = match self.screen {
             Screen::Home => self.home(cx),
             Screen::Settings => self.settings(cx),
+            Screen::Market => self.market_view(cx),
             Screen::Device => self.device_view(cx),
             Screen::Permissions => self.perms_view(cx),
         };
