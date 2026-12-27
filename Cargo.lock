@@ -3780,7 +3780,7 @@ dependencies = [
 
 [[package]]
 name = "opendeck-core"
-version = "0.1.13"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -3807,7 +3807,7 @@ dependencies = [
 
 [[package]]
 name = "opendeckos"
-version = "0.1.13"
+version = "0.2.0"
 dependencies = [
  "gpui",
  "objc2",
